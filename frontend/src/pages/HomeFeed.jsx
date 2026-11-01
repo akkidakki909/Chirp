@@ -11,6 +11,8 @@ function convertApiTweet(tweet) {
     userId: tweet.userId,
     user: tweet.user,
     content: tweet.content,
+    intent: tweet.intent || 'discussion',
+    neutralityScore: tweet.neutralityScore ?? tweet.neutrality_score ?? 50,
     createdAt: tweet.createdAt,
 
     likes: tweet.likes ?? tweet.likeCount ?? tweet.like_count ?? 0,
@@ -24,7 +26,7 @@ function convertApiTweet(tweet) {
 
     images: tweet.images?.length ? tweet.images : (tweet.imageUrls?.length ? tweet.imageUrls : (tweet.image_urls?.length ? tweet.image_urls : (tweet.imageUrl ? [tweet.imageUrl] : []))),
     poll: tweet.poll || null,
-    editCount: tweet.editCount || 0,
+    editCount: tweet.editCount || tweet.edit_count || 0,
     isEdited: (tweet.editCount || 0) > 0,
     editHistory: [],
   };
@@ -75,8 +77,13 @@ export default function HomeFeed() {
 
   // Initial feed load
   useEffect(() => {
-    if (!authLoading && user) {
+    if (authLoading) return;
+    if (user) {
       loadFeed();
+    } else {
+      setFeedPosts([]);
+      setError('Please log in to view your feed.');
+      setLoading(false);
     }
   }, [authLoading, user]);
 

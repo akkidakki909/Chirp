@@ -214,3 +214,11 @@
     font-size: var(--text-xs);
   }
 }
+
+
+.post-metadata { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; font-size:11px; color:var(--text-secondary); }
+.post-intent,.post-neutrality { border:1px solid var(--border-color); border-radius:999px; padding:3px 8px; }
+.post-edit-form { display:flex; flex-direction:column; gap:8px; margin:10px 0; }
+.post-edit-form textarea,.post-edit-form select { width:100%; padding:10px; border:1px solid var(--border-color); border-radius:8px; color:var(--text-primary); background:var(--bg-input); }
+.post-edit-buttons { display:flex; justify-content:flex-end; gap:8px; }
+.post-edit-error { color:var(--color-danger); font-size:12px; }

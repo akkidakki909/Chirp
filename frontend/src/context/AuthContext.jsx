@@ -42,11 +42,13 @@ export function AuthProvider({ children }) {
 
       try {
         // Verify that the saved token is still accepted by the server.
-        await apiClient.get('/auth/me');
+        const response = await apiClient.get('/auth/me');
 
         if (active) {
-          const saved = localStorage.getItem('chirp_user');
-          setUser(saved ? JSON.parse(saved) : null);
+          const verifiedUser = response.data?.user || null;
+          if (!verifiedUser) throw new Error('Session response did not include a user.');
+          localStorage.setItem('chirp_user', JSON.stringify(verifiedUser));
+          setUser(verifiedUser);
           setIsAuthenticated(true);
         }
       } catch {

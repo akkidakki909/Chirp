@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { trending, users, posts as mockPosts } from '../data/mockData';
+import { users, posts as mockPosts } from '../data/mockData';
+import apiClient from '../api/client';
 import PostCard from '../components/Post/PostCard';
 import { FiSearch, FiTrendingUp } from 'react-icons/fi';
 import './Explore.css';
@@ -11,10 +12,24 @@ export default function Explore() {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
+  const [trendPeriod, setTrendPeriod] = useState('hourly');
+  const [trendingItems, setTrendingItems] = useState([]);
+  const [trendingError, setTrendingError] = useState('');
+  const [trendingLoading, setTrendingLoading] = useState(true);
 
-  const filteredTrending = activeCategory === 'All'
-    ? trending
-    : trending.filter((t) => t.category === activeCategory);
+  useEffect(() => {
+    let alive = true;
+    const loadTrending = async () => {
+      try { const response = await apiClient.get('/trending', { params: { period: trendPeriod } }); if (alive) { setTrendingItems(response.data.items || []); setTrendingError(''); } }
+      catch (error) { if (alive) setTrendingError(error.response?.data?.error || 'Could not load live trends.'); }
+      finally { if (alive) setTrendingLoading(false); }
+    };
+    setTrendingLoading(true); loadTrending();
+    const timer = setInterval(loadTrending, 30000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [trendPeriod]);
+
+  const filteredTrending = trendingItems;
 
   // Search posts by content
   const searchResults = searchQuery.trim()
@@ -76,20 +91,21 @@ export default function Explore() {
             ))}
           </div>
 
-          {/* Trending */}
+          {/* Live Trending */}
           <div className="explore-trending">
-            <h2 className="explore-section-title">
-              <FiTrendingUp size={20} />
-              Trending
-            </h2>
-            {filteredTrending.map((item, index) => (
+            <h2 className="explore-section-title"><FiTrendingUp size={20} /> Trending <span className="live-trending-note">Live · refreshes every 30s</span></h2>
+            <div className="explore-categories">
+              <button className={`explore-category-btn ${trendPeriod === 'hourly' ? 'active' : ''}`} onClick={() => setTrendPeriod('hourly')}>Hourly</button>
+              <button className={`explore-category-btn ${trendPeriod === 'daily' ? 'active' : ''}`} onClick={() => setTrendPeriod('daily')}>Daily</button>
+            </div>
+            {trendingLoading ? <p className="explore-trend-empty">Loading live trends…</p> : trendingError ? <p className="explore-trend-empty">{trendingError}</p> : filteredTrending.length === 0 ? <p className="explore-trend-empty">No hashtag activity in this time window yet. Create a post with a hashtag to start trending.</p> : filteredTrending.map((item, index) => (
               <div key={item.id} className="explore-trend-item">
                 <span className="explore-trend-rank text-tertiary">{index + 1}</span>
                 <div className="explore-trend-info">
                   <span className="explore-trend-category text-xs text-tertiary">{item.category}</span>
                   <span className="explore-trend-tag font-semibold">{item.tag}</span>
                   <span className="explore-trend-count text-sm text-tertiary">
-                    {item.postsCount.toLocaleString()} posts
+                    {item.postsCount.toLocaleString()} posts · {item.engagement || 0} engagement
                   </span>
                 </div>
               </div>

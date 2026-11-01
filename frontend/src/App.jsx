@@ -1,5 +1,6 @@
 
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router-dom';
+import { useAuth } from './context/AuthContext';
 import Layout from './components/Layout/Layout';
 import HomeFeed from './pages/HomeFeed';
 import Explore from './pages/Explore';
@@ -12,12 +13,21 @@ import AdminPanel from './pages/AdminPanel';
 import Login from './pages/Login.jsx';
 import './App.css';
 
+function ProtectedLayout() {
+  const { loading, isAuthenticated } = useAuth();
+
+  if (loading) return <div style={{ padding: 32, textAlign: 'center' }}>Checking your session…</div>;
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+
+  return <Layout />;
+}
+
 function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
 
-      <Route element={<Layout />}>
+      <Route element={<ProtectedLayout />}>
         <Route path="/" element={<HomeFeed />} />
         <Route path="/admin" element={<AdminPanel />} />
         <Route path="/explore" element={<Explore />} />

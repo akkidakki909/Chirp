@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { formatCount } from '../../data/mockData';
 import { formatDistanceToNow } from 'date-fns';
@@ -16,6 +17,7 @@ import { mediaUrl } from '../../utils/media';
 
 export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete }) {
   const user = post.user;
+  const { user: currentUser } = useAuth();
   const navigate = useNavigate();
   const [liked, setLiked] = useState(post.isLiked);
   const [likesCount, setLikesCount] = useState(
@@ -28,10 +30,33 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
   const [bookmarked, setBookmarked] = useState(post.isBookmarked);
   const [showMenu, setShowMenu] = useState(false);
   const [showEditHistory, setShowEditHistory] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editContent, setEditContent] = useState(post.content || '');
+  const [editIntent, setEditIntent] = useState(post.intent || 'discussion');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [displayContent, setDisplayContent] = useState(post.content || '');
+  const [editCount, setEditCount] = useState(post.editCount || 0);
+  const [hasBeenEdited, setHasBeenEdited] = useState(Boolean(post.isEdited || post.editCount > 0));
   const [showReport, setShowReport] = useState(false);
   const [animateLike, setAnimateLike] = useState(false);
 
   if (!user) return null;
+
+  const isOwner = String(currentUser?.id) === String(post.userId ?? user.id);
+  const saveEdit = async (e) => {
+    e.stopPropagation();
+    if (!editContent.trim() || editContent.trim().length > 280) { setEditError('Post must contain 1–280 characters.'); return; }
+    setSavingEdit(true); setEditError('');
+    try {
+      const response = await apiClient.patch(`/tweets/${post.id}`, { content: editContent.trim(), intent: editIntent });
+      setDisplayContent(response.data.content);
+      setEditCount(response.data.editCount ?? editCount + 1);
+      setHasBeenEdited(true);
+      setEditing(false);
+    } catch (error) { setEditError(error.response?.data?.error || 'Could not save edit.'); }
+    finally { setSavingEdit(false); }
+  };
 
   const timeAgo = formatDistanceToNow(new Date(post.createdAt), { addSuffix: true });
 
@@ -88,13 +113,13 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
               <span className="post-handle text-secondary">{user.handle}</span>
               <span className="post-separator text-tertiary">·</span>
               <span className="post-time text-tertiary">{timeAgo}</span>
-              {post.isEdited && (
+              {hasBeenEdited && (
                 <button
                   className="post-edited badge badge-accent"
                   onClick={(e) => { e.stopPropagation(); setShowEditHistory(true); }}
                   title="View edit history"
                 >
-                  <FiEdit3 size={10} /> Edited
+                  <FiEdit3 size={10} /> Edited · {editCount} {editCount === 1 ? 'time' : 'times'}
                 </button>
               )}
             </div>
@@ -109,19 +134,24 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
                 <button className="post-menu-item" onClick={() => { setShowReport(true); setShowMenu(false); }}>
                   <FiFlag size={16} /> Report post
                 </button>
-                {post.userId === 1 && (
-                  <button className="post-menu-item text-danger" onClick={() => onDelete?.(post.id)}>
-                    <FiTrash2 size={16} /> Delete post
-                  </button>
-                )}
+                {isOwner && <button className="post-menu-item" onClick={() => { setEditContent(displayContent); setEditIntent(post.intent || 'discussion'); setEditing(true); setShowMenu(false); }}><FiEdit3 size={16} /> Edit post</button>}
+                {isOwner && <button className="post-menu-item text-danger" onClick={() => onDelete?.(post.id)}><FiTrash2 size={16} /> Delete post</button>}
               </div>
             )}
           </div>
 
           {/* Content */}
-          <div className="post-content">
-            <p className="post-text">{post.content}</p>
-          </div>
+          {editing ? <div className="post-edit-form" onClick={(e) => e.stopPropagation()}>
+            <textarea maxLength={280} value={editContent} onChange={(e) => setEditContent(e.target.value)} rows={4} aria-label="Edit post text" />
+            <select value={editIntent} onChange={(e) => setEditIntent(e.target.value)} aria-label="Post intent">
+              <option value="inform">Inform</option><option value="opinion">Opinion</option><option value="question">Question</option><option value="discussion">Discussion</option><option value="experience">Experience</option><option value="humor">Humor / satire</option>
+            </select>
+            {editError && <p className="post-edit-error">{editError}</p>}
+            <div className="post-edit-buttons"><button type="button" className="btn btn-secondary btn-sm" onClick={() => { setEditing(false); setEditError(''); }}>Cancel</button><button type="button" className="btn btn-primary btn-sm" disabled={savingEdit} onClick={saveEdit}>{savingEdit ? 'Saving…' : 'Save edit'}</button></div>
+          </div> : <div className="post-content">
+            <p className="post-text">{displayContent}</p>
+            <div className="post-metadata"><span className="post-intent">Intent: {post.intent || 'discussion'}</span><span className="post-neutrality" title="A lightweight word-list estimate of wording, not a fact-check">Language analysis: {post.neutralityScore ?? 50}/100 neutral · {post.sentiment || 'Neutral'} sentiment · {post.opinionStrength ?? 15}/100 opinion strength</span></div>
+          </div>}
 
           {/* Images */}
           {post.images && post.images.length > 0 && (

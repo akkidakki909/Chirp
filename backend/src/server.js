@@ -23,10 +23,11 @@ import reportRoutes from './routes/reports.js';
 dotenv.config();
 
 const app = express();
-app.use('/api/bookmarks', bookmarkRoutes);
-app.use('/api/reports', reportRoutes);
+// CORS and body parsing must run before every API router so browser
+// preflight requests are answered before authentication middleware.
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || '*' }));
 app.use(express.json());
+app.use('/api/reports', reportRoutes);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
 app.get('/api/health', (_req, res) => res.json({ ok: true }));

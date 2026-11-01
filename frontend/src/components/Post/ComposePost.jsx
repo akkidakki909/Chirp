@@ -18,6 +18,7 @@ export default function ComposePost({
   const { user } = useAuth();
 
   const [content, setContent] = useState('');
+  const [intent, setIntent] = useState('discussion');
   const [images, setImages] = useState([]);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const fileInputRef = useRef(null);
@@ -62,6 +63,7 @@ export default function ComposePost({
     try {
       const formData = new FormData();
       formData.append('content', content.trim());
+      formData.append('intent', intent);
       images.forEach((file) => formData.append('images', file));
       const response = await apiClient.post('/tweets', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
 
@@ -88,6 +90,9 @@ export default function ComposePost({
         isReposted: false,
         isBookmarked: false,
         isEdited: false,
+        intent: tweet.intent || intent,
+        neutralityScore: tweet.neutralityScore ?? 50,
+        editCount: tweet.editCount || 0,
 
         images: (tweet.imageUrls || []).map((url) => url.startsWith('http') ? url : `http://localhost:5000${url}`),
         poll: null,
@@ -115,6 +120,7 @@ export default function ComposePost({
 
       // Clear composer
       setContent('');
+      setIntent('discussion');
       setImages([]);
       setShowPollCreator(false);
       setPollOptions(['', '']);
@@ -180,6 +186,18 @@ export default function ComposePost({
           rows={3}
           id="compose-textarea"
         />
+
+        <div className="compose-intent-row">
+          <label htmlFor="compose-intent">Post intent</label>
+          <select id="compose-intent" value={intent} onChange={(e) => setIntent(e.target.value)}>
+            <option value="inform">Inform — share information</option>
+            <option value="opinion">Opinion — personal viewpoint</option>
+            <option value="question">Question — ask something</option>
+            <option value="discussion">Discussion — invite conversation</option>
+            <option value="experience">Experience — share an experience</option>
+            <option value="humor">Humor — joke or satire</option>
+          </select>
+        </div>
 
         {/* Error */}
         {error && (

@@ -3,6 +3,22 @@ import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { cacheGetJSON, cacheSetJSON } from '../db/redis.js';
 
+function analyzeLanguage(text = '') {
+  const value = String(text).toLowerCase();
+  const positive = ['great','excellent','amazing','good','love','wonderful','fantastic','awesome','happy','best','brilliant','helpful','beautiful'];
+  const negative = ['hate','terrible','awful','bad','worst','horrible','stupid','idiot','angry','disgusting','sad','useless','pathetic'];
+  const opinion = ['i think','i feel','in my opinion','i believe','i hate','i love','should','must','clearly','obviously'];
+  const count = words => words.reduce((n, word) => n + (value.match(new RegExp('\\b' + word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g')) || []).length, 0);
+  const pos = count(positive), neg = count(negative), opinionHits = count(opinion);
+  const emotionalPunctuation = (value.match(/[!?]/g) || []).length;
+  const sentiment = pos > neg ? 'Positive' : neg > pos ? 'Negative' : (pos || neg) ? 'Mixed' : 'Neutral';
+  const emotionalWords = pos + neg;
+  const neutralityScore = Math.max(0, Math.min(100, 90 - emotionalWords * 22 - opinionHits * 12 - Math.min(emotionalPunctuation, 4) * 4));
+  const opinionStrength = Math.max(0, Math.min(100, 15 + opinionHits * 28 + emotionalWords * 18 + Math.min(emotionalPunctuation, 4) * 7));
+  return { neutralityScore, sentiment, opinionStrength };
+}
+
+
 const router = Router();
 
 // GET /api/feed
@@ -55,6 +71,7 @@ router.get('/', requireAuth, async (req, res) => {
           t.reply_count,
           t.created_at,
           t.image_urls,
+          t.intent, t.neutrality_score, t.edit_count,
           EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = $1 AND b.tweet_id = t.id) AS is_bookmarked,
 
           u.username,
@@ -108,6 +125,7 @@ router.get('/', requireAuth, async (req, res) => {
           t.reply_count,
           t.created_at,
           t.image_urls,
+          t.intent, t.neutrality_score, t.edit_count,
           EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = $1 AND b.tweet_id = t.id) AS is_bookmarked,
 
           u.username,
@@ -154,6 +172,10 @@ router.get('/', requireAuth, async (req, res) => {
       userId: tweet.user_id,
 
       content: tweet.content,
+      intent: tweet.intent || 'discussion',
+      ...analyzeLanguage(tweet.content || ''),
+      editCount: tweet.edit_count || 0,
+      isEdited: (tweet.edit_count || 0) > 0,
 
       parentTweetId: tweet.parent_tweet_id,
 
