@@ -38,6 +38,7 @@ const report = {
   functions: await q(`SELECT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace ORDER BY 1`),
   extensions: await q('SELECT extname FROM pg_extension ORDER BY 1'),
   checks: {
+    migration008Applied: (await q(`SELECT to_regclass('public.scheduled_tweets') IS NOT NULL AS ok`))[0].ok,
     migration007Applied: (await q(`SELECT to_regproc('ensure_tweets_partitions') IS NOT NULL AS ok`))[0].ok,
     badNotificationRows: (await q(`
       SELECT count(*)::int AS n FROM notifications

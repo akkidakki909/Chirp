@@ -1,95 +1,20 @@
 import { Router } from 'express';
-import multer from 'multer';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { query, pool } from '../db/pool.js';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
-import { redis, bumpHashtag, checkIdempotency } from '../db/redis.js';
+import { checkIdempotency } from '../db/redis.js';
 import { analyzeLanguage, normalizeIntent } from '../utils/language.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
-import { attachPolls, insertPoll, parsePollInput } from '../utils/polls.js';
-import { notify, notifyFollowersOfPost } from '../utils/notify.js';
+import { attachPolls, parsePollInput } from '../utils/polls.js';
+import { upload, discardUploads } from '../utils/uploads.js';
+import { createTweet, extractTags, saveHashtags, invalidateTrendingCache, authorRow } from '../utils/createTweet.js';
 
 const router = Router();
-
-// ---------------------------------------------------------------------------
-// Image upload (Multer, stored in backend/uploads and served from /uploads)
-// ---------------------------------------------------------------------------
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const uploadDir = path.resolve(__dirname, '../../uploads');
-fs.mkdirSync(uploadDir, { recursive: true });
-
-const EXT_BY_MIME = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' };
-
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadDir),
-    // extension comes from the verified MIME type, not from the client-supplied file name
-    filename: (_req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${EXT_BY_MIME[file.mimetype] || '.bin'}`),
-  }),
-  limits: { fileSize: 5 * 1024 * 1024, files: 4 },
-  fileFilter: (_req, file, cb) => {
-    if (!EXT_BY_MIME[file.mimetype]) {
-      const err = new Error('Only JPG, PNG, GIF, and WEBP images are supported');
-      err.status = 400;
-      return cb(err);
-    }
-    return cb(null, true);
-  },
-});
-
-// If the post is rejected after multer already wrote the files, don't leave orphans behind.
-const discardUploads = (files = []) => files.forEach((f) => fs.promises.unlink(f.path).catch(() => {}));
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-const extractTags = (text) => [...new Set([...text.matchAll(/#(\w+)/g)].map((m) => m[1].toLowerCase().slice(0, 100)))].slice(0, 10);
-const extractMentions = (text) =>
-  [...new Set([...text.matchAll(/(^|[^\w])@([a-zA-Z0-9_]{3,20})\b/g)].map((m) => m[2].toLowerCase()))].slice(0, 5);
-
-// NOTE: `tweet.created_at` passed to these helpers is the TEXT form (created_at_raw). A JS Date keeps
-// milliseconds only, Postgres keeps microseconds, so a Date would never equal the partition key again.
-async function saveHashtags(client, tweet, tags) {
-  for (const tag of tags) {
-    const { rows } = await client.query(
-      `INSERT INTO hashtags (tag) VALUES ($1)
-       ON CONFLICT (tag) DO UPDATE SET tag = EXCLUDED.tag RETURNING id`,
-      [tag]
-    );
-    await client.query(
-      `INSERT INTO tweet_hashtags (tweet_id, tweet_created_at, hashtag_id)
-       VALUES ($1, $2::timestamptz, $3) ON CONFLICT DO NOTHING`,
-      [tweet.id, tweet.created_at, rows[0].id]
-    );
-  }
-}
-
-// Trending is cached in Redis for 30 s; a new/edited hashtag must show up immediately, so drop the cache.
-// Failing to delete is harmless (the cache simply expires on its own).
-async function invalidateTrendingCache() {
-  try {
-    await redis.del('cache:trending:hourly', 'cache:trending:daily');
-  } catch (error) {
-    console.warn('Trending cache invalidation skipped:', error.message);
-  }
-}
-
-async function authorRow(userId) {
-  const { rows } = await query(
-    'SELECT username, display_name, avatar_url, is_verified FROM users WHERE id = $1',
-    [userId]
-  );
-  return rows[0] || {};
-}
 
 // ---------------------------------------------------------------------------
 // Create tweet (text, intent, up to 4 images, optional poll) — ONE transaction
 // ---------------------------------------------------------------------------
 router.post('/', requireAuth, upload.array('images', 4), async (req, res) => {
   const files = req.files || [];
-  let client;
   try {
     const { content, parentTweetId, idempotencyKey } = req.body;
     const intent = normalizeIntent(req.body.intent);
@@ -127,75 +52,12 @@ router.post('/', requireAuth, upload.array('images', 4), async (req, res) => {
       }
     }
 
-    const analysis = analyzeLanguage(text);
     const imageUrls = files.map((file) => `/uploads/${file.filename}`);
-    const tags = extractTags(text);
-
-    client = await pool.connect();
-    await client.query('BEGIN');
-
-    // The trigger trg_tweets_parent_exists rejects a reply to a missing parent (SQLSTATE 23503).
-    const inserted = await client.query(
-      `INSERT INTO tweets
-         (user_id, content, parent_tweet_id, image_urls, intent, neutrality_score, sentiment, opinion_strength)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING *, created_at::text AS created_at_raw`,
-      [req.userId, text, parentTweetId || null, imageUrls, intent,
-       analysis.neutralityScore, analysis.sentiment, analysis.opinionStrength]
-    );
-    const tweet = inserted.rows[0];
-
-    const exact = { id: tweet.id, created_at: tweet.created_at_raw };
-    if (poll) await insertPoll(client, exact, poll);
-    await saveHashtags(client, exact, tags);
-    await client.query('COMMIT');
-    client.release();
-    client = null;
-
-    // ----- everything below is secondary: the post is already safely committed -----
-    let parentAuthorId = null;
-    if (parentTweetId) {
-      const parent = await query(
-        'SELECT user_id FROM tweets WHERE id = $1 ORDER BY created_at DESC LIMIT 1', [parentTweetId]
-      ).catch(() => ({ rows: [] }));
-      parentAuthorId = parent.rows[0]?.user_id || null;
-      if (parentAuthorId) await notify({ userId: parentAuthorId, actorId: req.userId, type: 'reply', tweetId: tweet.id });
-    } else {
-      await notifyFollowersOfPost(req.userId, tweet.id);
-    }
-
-    const mentions = extractMentions(text);
-    if (mentions.length) {
-      try {
-        const found = await query(
-          'SELECT id FROM users WHERE lower(username) = ANY($1::text[]) AND deleted_at IS NULL', [mentions]
-        );
-        for (const row of found.rows) {
-          if (String(row.id) !== String(parentAuthorId)) {
-            await notify({ userId: row.id, actorId: req.userId, type: 'mention', tweetId: tweet.id });
-          }
-        }
-      } catch (mentionError) {
-        console.warn('Mention notifications skipped:', mentionError.message);
-      }
-    }
-
-    if (tags.length) await invalidateTrendingCache();
-    for (const tag of tags) {
-      try { await bumpHashtag(tag); } catch (redisError) {
-        console.warn('Trending score update skipped:', redisError.message);
-        break;
-      }
-    }
-
-    const shaped = toApiTweet({ ...tweet, ...(await authorRow(req.userId)) });
-    await attachPolls([shaped], req.userId);
+    const shaped = await createTweet({
+      userId: req.userId, text, intent, imageUrls, poll, parentTweetId,
+    });
     return res.status(201).json(shaped);
   } catch (error) {
-    if (client) {
-      try { await client.query('ROLLBACK'); } catch { /* ignore */ }
-      client.release();
-    }
     discardUploads(files);
     console.error('Create tweet error:', error);
     if (error.code === '23503') {

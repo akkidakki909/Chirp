@@ -278,3 +278,10 @@ Migration `backend/src/migrations/007_schema_sync_and_integrity.sql` applies the
 `poll_votes` stores `poll_id` *and* `option_id`. `option_id -> poll_id` makes it formally non-BCNF, but the composite FK
 `(poll_id, option_id) -> poll_options` plus `PRIMARY KEY (poll_id, user_id)` is what enforces "one vote per user per
 poll"; dropping `poll_id` would make that rule impossible to express as a key. Same category as the counters in section 7.
+
+## 10. Scheduled posts (migration 008)
+`scheduled_tweets(id, user_id, content, intent, image_urls, poll, scheduled_for, status, published_tweet_id, ...)`. Key `id`; every other
+column depends only on it (BCNF). `poll` is a JSONB value stored as one unit (options + duration are never queried separately), and
+`published_tweet_id` has no foreign key because `tweets` is partitioned (section 8). A scheduled post is deliberately **not** a row in
+`tweets`, so feeds, counters, search and trending cannot see it before it is published.
+

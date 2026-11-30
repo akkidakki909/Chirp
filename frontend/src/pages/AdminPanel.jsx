@@ -175,7 +175,7 @@ export default function AdminPanel() {
               style={{ display: 'block', padding: 16, marginBottom: 12 }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-                <strong>{report.reason || 'Report'}</strong>
+                <strong>{String(report.reason || 'Report').replace(/_/g, ' ')}</strong>
                 <span
                   style={{
                     ...badgeStyles[report.status || 'pending'],

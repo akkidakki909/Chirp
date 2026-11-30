@@ -1,0 +1,24 @@
+.sched-pad { padding: var(--space-md); }
+.sched-section { padding: var(--space-md); }
+.sched-h { font-size: var(--text-base); margin-bottom: var(--space-sm); }
+.sched-item {
+  background: var(--bg-card); border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg); padding: var(--space-md); margin-bottom: var(--space-sm);
+}
+.sched-when { display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--text-secondary); font-weight: 600; }
+.sched-text { margin: var(--space-xs) 0; white-space: pre-wrap; word-break: break-word; }
+.sched-meta, .sched-actions, .sched-edit { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: var(--space-xs); }
+.sched-chip {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500;
+  background: var(--bg-secondary); color: var(--text-secondary); border-radius: 999px; padding: 2px 8px;
+}
+.sched-edit input {
+  background: var(--bg-input); color: var(--text-primary);
+  border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 4px 8px;
+}
+.sched-danger { color: var(--color-danger); }
+.sched-done { opacity: 0.85; }
+.sched-badge { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; border-radius: 4px; padding: 1px 6px; background: var(--bg-secondary); }
+.sched-published { color: #1a9a5b; }
+.sched-failed { color: var(--color-danger); }
+.sched-link { font-size: var(--text-sm); color: var(--color-primary); }

@@ -24,6 +24,8 @@ import profileRoutes from './routes/profiles.js';
 import trendingRoutes from './routes/trending.js';
 import reportRoutes from './routes/reports.js';
 import pollRoutes from './routes/polls.js';
+import scheduledRoutes from './routes/scheduled.js';
+import { startScheduler } from './utils/scheduler.js';
 
 dotenv.config();
 
@@ -61,6 +63,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/profiles', profileRoutes);
 app.use('/api/trending', trendingRoutes);
 app.use('/api/polls', pollRoutes);
+app.use('/api/scheduled', scheduledRoutes);
 
 app.use((err, _req, res, _next) => {
   console.error(err);
@@ -111,6 +114,7 @@ async function ensurePartitions() {
 }
 ensurePartitions();
 setInterval(ensurePartitions, 12 * 60 * 60 * 1000).unref();
+startScheduler(); // publishes scheduled posts when they are due (migration 008)
 
 const PORT = process.env.PORT || 5000;
 httpServer.listen(PORT, () => console.log(`Chirp API listening on :${PORT}`));

@@ -9,13 +9,13 @@ export function formatCount(num) {
 }
 
 export const reportReasons = [
-  { id: 1, label: 'Spam', description: 'Repetitive or unsolicited content' },
-  { id: 2, label: 'Harassment', description: 'Targeted harassment or bullying' },
-  { id: 3, label: 'Hate Speech', description: 'Content promoting hatred based on identity' },
-  { id: 4, label: 'Misinformation', description: 'False or misleading information' },
-  { id: 5, label: 'Violence', description: 'Threats of or promoting violence' },
-  { id: 6, label: 'NSFW Content', description: 'Inappropriate or explicit content' },
-  { id: 7, label: 'Other', description: 'Something else not listed above' },
+  { id: 'spam', label: 'Spam', description: 'Repetitive or unsolicited content' },
+  { id: 'harassment', label: 'Harassment', description: 'Targeted harassment or bullying' },
+  { id: 'hate_speech', label: 'Hate Speech', description: 'Content promoting hatred based on identity' },
+  { id: 'misinformation', label: 'Misinformation', description: 'False or misleading information' },
+  { id: 'violence', label: 'Violence', description: 'Threats of or promoting violence' },
+  { id: 'nsfw', label: 'NSFW Content', description: 'Inappropriate or explicit content' },
+  { id: 'other', label: 'Other', description: 'Something else not listed above' },
 ];
 
 // Backend tweet (api shape) -> the shape the PostCard component renders.
@@ -36,3 +36,15 @@ export function normalizeTweet(t) {
     },
   };
 }
+
+// <input type="datetime-local"> works in the user's LOCAL time without a zone suffix.
+// toLocalInputValue(date) -> "2026-11-29T22:30"; fromLocalInput(value) -> ISO string in UTC.
+const pad = (n) => String(n).padStart(2, '0');
+export function toLocalInputValue(date = new Date()) {
+  const d = new Date(date);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+export const fromLocalInput = (value) => new Date(value).toISOString();
+export const minScheduleValue = () => toLocalInputValue(new Date(Date.now() + 2 * 60 * 1000));
+export const formatWhen = (iso) =>
+  new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });

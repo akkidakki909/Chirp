@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
   FiHome, FiSearch, FiBell, FiMail, FiBookmark,
-  FiUser, FiFeather, FiSun, FiMoon, FiMoreHorizontal, FiLogOut, FiBarChart2, FiShield
+  FiUser, FiFeather, FiSun, FiMoon, FiMoreHorizontal, FiLogOut, FiBarChart2, FiShield, FiClock
 } from 'react-icons/fi';
 import { useState, useEffect, useCallback } from 'react';
 import { useSocketEvent } from '../../context/SocketContext';
@@ -16,6 +16,7 @@ const navItems = [
   { path: '/notifications', icon: FiBell, label: 'Notifications' },
   { path: '/messages', icon: FiMail, label: 'Messages' },
   { path: '/bookmarks', icon: FiBookmark, label: 'Bookmarks' },
+  { path: '/scheduled', icon: FiClock, label: 'Scheduled' },
   { path: '/analytics', icon: FiBarChart2, label: 'Analytics' },
   { path: '/profile', icon: FiUser, label: 'Profile' },
 ];

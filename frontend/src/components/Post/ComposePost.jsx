@@ -1,11 +1,14 @@
 import { useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { Link } from 'react-router-dom';
 import apiClient from '../../api/client';
+import { fromLocalInput, minScheduleValue, formatWhen } from '../../utils/format';
 
 import {
   FiImage,
   FiBarChart2,
   FiSmile,
+  FiClock,
   FiX,
 } from 'react-icons/fi';
 
@@ -42,6 +45,10 @@ export default function ComposePost({
   const [pollHours, setPollHours] = useState(24);
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
+  // Scheduling: when `scheduleAt` is set, "Post" becomes "Schedule" and the post is saved for later.
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState('');
+  const [scheduledNote, setScheduledNote] = useState('');
 
   const maxLength = 280;
 
@@ -58,8 +65,15 @@ export default function ComposePost({
   const handlePost = async () => {
     if (!canPost) return;
 
+    const scheduling = showSchedule && scheduleAt;
+    if (showSchedule && !scheduleAt) {
+      setError('Pick a date and time, or close the schedule option.');
+      return;
+    }
+
     setPosting(true);
     setError('');
+    setScheduledNote('');
 
     try {
       const formData = new FormData();
@@ -77,6 +91,20 @@ export default function ComposePost({
         }
         formData.append('poll', JSON.stringify({ options, durationHours: pollHours }));
       }
+      if (scheduling) {
+        formData.append('scheduledFor', fromLocalInput(scheduleAt));
+        const saved = await apiClient.post('/scheduled', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        setScheduledNote(`Scheduled for ${formatWhen(saved.data.scheduledFor)}.`);
+        setContent('');
+        setIntent('discussion');
+        setImages([]);
+        setShowPollCreator(false);
+        setPollOptions(['', '']);
+        setShowSchedule(false);
+        setScheduleAt('');
+        return;
+      }
+
       const response = await apiClient.post('/tweets', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
 
       /*
@@ -211,6 +239,26 @@ export default function ComposePost({
           </select>
         </div>
 
+        {showSchedule && (
+          <div className="compose-schedule">
+            <label htmlFor="compose-schedule-at">Publish on</label>
+            <input
+              id="compose-schedule-at"
+              type="datetime-local"
+              value={scheduleAt}
+              min={minScheduleValue()}
+              onChange={(e) => setScheduleAt(e.target.value)}
+            />
+            <small>Your local time. The post stays private until then.</small>
+          </div>
+        )}
+
+        {scheduledNote && (
+          <div className="compose-scheduled-note" role="status">
+            {scheduledNote} <Link to="/scheduled">View scheduled posts</Link>
+          </div>
+        )}
+
         {/* Error */}
         {error && (
           <div
@@ -328,6 +376,16 @@ export default function ComposePost({
               <FiBarChart2 size={18} />
             </button>
 
+            <button
+              className={`compose-tool ${showSchedule ? 'active' : ''}`}
+              title="Schedule post"
+              type="button"
+              id="compose-schedule-toggle"
+              onClick={() => { setShowSchedule((v) => !v); setScheduledNote(''); }}
+            >
+              <FiClock size={18} />
+            </button>
+
             <button className={`compose-tool ${showEmojiPicker ? 'active' : ''}`} title="Choose emoji" type="button" onClick={() => setShowEmojiPicker((v) => !v)}>
               <FiSmile size={18} />
             </button>
@@ -401,8 +459,8 @@ export default function ComposePost({
               type="button"
             >
               {posting
-                ? 'Posting...'
-                : 'Post'}
+                ? (showSchedule && scheduleAt ? 'Scheduling...' : 'Posting...')
+                : (showSchedule && scheduleAt ? 'Schedule' : 'Post')}
             </button>
 
           </div>

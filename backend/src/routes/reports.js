@@ -5,11 +5,15 @@ import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
 
+// Must match frontend/src/utils/format.js (reportReasons). 'inappropriate' is kept for older clients.
 const VALID_REASONS = [
   'spam',
   'harassment',
-  'inappropriate',
+  'hate_speech',
   'misinformation',
+  'violence',
+  'nsfw',
+  'inappropriate',
   'other',
 ];
 
@@ -26,7 +30,7 @@ router.post('/', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Invalid report target type.' });
   }
 
-  if (!reason || typeof reason !== 'string' || reason.length > 100) {
+  if (typeof reason !== 'string' || !VALID_REASONS.includes(reason)) {
     return res.status(400).json({ error: 'A valid report reason is required.' });
   }
 

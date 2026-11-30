@@ -16,7 +16,7 @@ createdb chirp
 cd backend
 cp .env.example .env          # then edit: DATABASE_URL (your real password), JWT_SECRET
 npm install
-npm run migrate:sync          # applies 007 using the same connection as the app (no psql needed)
+npm run migrate:sync          # applies 007 + 008 using the same connection as the app (no psql needed)
 npm run seed                  # optional demo data (users like aditya_dev@example.com, password `password123`)
 npm run make-admin -- you@example.com     # gives that account the admin role
 npm run dev                   # API on http://localhost:5000 (PORT in .env)
@@ -53,6 +53,10 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
 - **Search:** `tsvector` + GIN, prefix matching, `#tag` lookup, user search.
 - **Trending:** Postgres is the source of truth, Redis caches it for 30 s (invalidated when a post is created/edited).
 - **Counters** (likes, reposts, replies, followers, posts) are maintained by triggers; soft-deleted posts decrement them.
+- **Scheduled posts:** `scheduled_tweets` is a database-backed job queue. A worker inside the API (every 15 s) claims due rows with
+  `SELECT ... FOR UPDATE SKIP LOCKED`, publishes them through the same `createTweet()` code path as a normal post, and marks them
+  `published` / `failed`. Cancelling is one conditional `UPDATE ... WHERE status='pending'`, so it can never race the worker. Rows stuck in
+  `publishing` after a crash are released on the next start.
 - **Polls:** `polls`, `poll_options`, `poll_votes`; one vote per user (PK), expiry enforced by a trigger.
 - **Live events:** authenticated socket.io: `notification` (follow, like, repost, reply, mention, post) and `message`.
 - **Language analysis & intent:** each post gets sentiment + opinion strength (`utils/language.js`) and an author-chosen intent.
@@ -66,6 +70,7 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
 | Feed | `GET /feed?mode=pull\|fanout&limit&cursor`, `GET /feed/benchmark?runs=N&explain=1` |
 | Engagement | `POST/DELETE /likes/:id`, `POST/DELETE /retweets/:id` |
 | Polls | `POST /polls/:pollId/vote`, `GET /polls/:pollId` |
+| Scheduled posts | `POST /scheduled` (same fields as `POST /tweets` + `scheduledFor` ISO time), `GET /scheduled[?status=history]`, `PATCH /scheduled/:id` (new time), `DELETE /scheduled/:id` (cancel), `POST /scheduled/:id/publish-now` |
 | Social | `POST/DELETE /follows/:userId`, `GET /profiles/:username`, `GET /profiles/suggestions` |
 | Discovery | `GET /search?q=`, `GET /trending` |
 | Bookmarks | `GET /bookmarks`, `POST/DELETE /bookmarks/:tweetId` |
@@ -85,7 +90,7 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
 ### Useful scripts (`backend/`)
 | Command | What it does |
 |---|---|
-| `npm run migrate:sync [-- file.sql]` | applies a migration with the app's own connection settings |
+| `npm run migrate:sync [-- file.sql]` | applies 007 and 008 (or one named file) with the app's own connection settings |
 | `npm run schema-report` | writes `schema_report.json` (structure only, no passwords or row data) |
 | `npm run iso-demo` | isolation-level demo: lost update, SERIALIZABLE retry, `FOR UPDATE`, atomic UPDATE |
 | `npm run make-admin -- email [role]` | set role admin / moderator / user |
@@ -143,6 +148,10 @@ One idempotent, non-destructive migration (tested twice in a row on a copy of th
 - **Partitions:** `ensure_tweets_partitions(12)` creates months from -2 to +12. The original script only went ~2 months
   past the day you created the DB — **inserts would have started failing in December 2026**. The server also calls this
   on every start.
+- **Scheduled posts:** `scheduled_tweets` is a database-backed job queue. A worker inside the API (every 15 s) claims due rows with
+  `SELECT ... FOR UPDATE SKIP LOCKED`, publishes them through the same `createTweet()` code path as a normal post, and marks them
+  `published` / `failed`. Cancelling is one conditional `UPDATE ... WHERE status='pending'`, so it can never race the worker. Rows stuck in
+  `publishing` after a crash are released on the next start.
 - **Polls:** `polls`, `poll_options`, `poll_votes` (one vote per user per poll via PK, voting after expiry blocked by a
   trigger, `vote_count` kept by a trigger).
 
@@ -222,3 +231,21 @@ migration file defines, so `CREATE TABLE IF NOT EXISTS` skipped the correct tabl
 renames the old tables to `polls_legacy`, `poll_options_legacy`, `poll_votes_legacy` (data kept, nothing dropped) and creates the new ones.
 Runs once; re-running is a no-op. Tested on a simulated copy of the old schema, including a real post with text + emoji + image + poll.
 You can drop the `*_legacy` tables later if you do not need them.
+
+### 2026-11-29 — New feature: scheduled posts
+- **Database:** `backend/src/migrations/008_scheduled_posts.sql` (new, idempotent). Table `scheduled_tweets` (status CHECK: pending / publishing /
+  published / failed / cancelled), partial index on pending rows only, no FK to `tweets` (partitioned table, same reason as polls).
+  `npm run migrate:sync` now applies 007 then 008.
+- **Backend:** new `utils/createTweet.js` = the single place a post is created (moved out of `routes/tweets.js`, behaviour unchanged);
+  new `utils/scheduler.js` (worker, `SKIP LOCKED`, crash recovery), `utils/uploads.js` (shared image upload), `routes/scheduled.js`;
+  `server.js` starts the worker; `schemaReport.js` also reports `migration008Applied`. Limits: 1 minute to 1 year ahead, max 50 pending per user.
+  A scheduled poll starts counting its duration when the post is published, not when it was scheduled.
+- **Frontend:** clock button in the composer (datetime picker, button becomes "Schedule"), new page `/scheduled` (change time, publish now, cancel,
+  recent history, live update over the socket), sidebar link, helpers in `utils/format.js`.
+- **Tests:** 9/9 new browser checks, 78/78 API checks and 22/22 earlier browser checks still pass after the refactor. Two workers started at the
+  same moment published 8 due posts exactly once each; a row stuck in `publishing` was recovered on restart.
+
+### 2026-11-30 — Fix: "A valid report reason is required" when reporting a post
+The report dialog sent the reason as a number (`1`..`7`) but the API only accepts text. `reportReasons` in `frontend/src/utils/format.js` now uses
+text ids (`spam`, `harassment`, `hate_speech`, `misinformation`, `violence`, `nsfw`, `other`); `routes/reports.js` accepts exactly that list;
+the admin panel shows the reason with spaces. Tested: numeric reason -> 400, valid reasons -> report saved, unknown reason -> 400.
