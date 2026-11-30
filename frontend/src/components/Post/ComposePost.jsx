@@ -39,6 +39,7 @@ export default function ComposePost({
     '',
   ]);
 
+  const [pollHours, setPollHours] = useState(24);
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
 
@@ -65,6 +66,17 @@ export default function ComposePost({
       formData.append('content', content.trim());
       formData.append('intent', intent);
       images.forEach((file) => formData.append('images', file));
+
+      // Poll (2-4 options). The server saves tweet + poll + options in ONE database transaction.
+      if (showPollCreator) {
+        const options = pollOptions.map((o) => o.trim()).filter(Boolean);
+        if (options.length < 2) {
+          setError('A poll needs at least 2 options.');
+          setPosting(false);
+          return;
+        }
+        formData.append('poll', JSON.stringify({ options, durationHours: pollHours }));
+      }
       const response = await apiClient.post('/tweets', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
 
       /*
@@ -94,8 +106,8 @@ export default function ComposePost({
         neutralityScore: tweet.neutralityScore ?? 50,
         editCount: tweet.editCount || 0,
 
-        images: (tweet.imageUrls || []).map((url) => url.startsWith('http') ? url : `http://localhost:5000${url}`),
-        poll: null,
+        images: tweet.images || [],
+        poll: tweet.poll || null,
         editHistory: [],
 
         author: tweet.author || tweet.user || {
@@ -259,6 +271,16 @@ export default function ComposePost({
                 )}
               </div>
             ))}
+
+            <div className="compose-poll-option" style={{ gap: 8 }}>
+              <label className="text-sm text-secondary" htmlFor="poll-duration">Poll length</label>
+              <select id="poll-duration" value={pollHours} onChange={(e) => setPollHours(Number(e.target.value))}>
+                <option value={1}>1 hour</option>
+                <option value={24}>1 day</option>
+                <option value={72}>3 days</option>
+                <option value={168}>7 days</option>
+              </select>
+            </div>
 
             {pollOptions.length < 4 && (
               <button

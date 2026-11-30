@@ -45,7 +45,7 @@ router.post('/', requireAuth, async (req, res) => {
   try {
     if (target_type === 'tweet') {
       const target = await query(
-        'SELECT id, created_at FROM tweets WHERE id = $1 AND deleted_at IS NULL',
+        'SELECT id, created_at::text AS created_at FROM tweets WHERE id = $1 AND deleted_at IS NULL',
         [target_tweet_id]
       );
 
@@ -57,7 +57,7 @@ router.post('/', requireAuth, async (req, res) => {
         `INSERT INTO reports
           (reporter_id, target_type, target_tweet_id,
            target_tweet_created_at, reason, details, status)
-         VALUES ($1, 'tweet', $2, $3, $4, $5, 'pending')
+         VALUES ($1, 'tweet', $2, $3::timestamptz, $4, $5, 'pending')
          RETURNING *`,
         [
           req.userId,

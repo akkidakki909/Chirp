@@ -250,16 +250,31 @@ In tables like `likes`, `retweets`, `tweet_hashtags`, and `feed_entries`, the co
 
 ---
 
-## 9. Integrity Fixes (Upcoming Migration 003)
+## 9. Integrity Fixes (APPLIED in migration 007)
 
-Our audit identified two key integrity and normalization improvements:
-1. **`feed_entries.author_id` Removal**: `feed_entries.author_id` is an unnormalized 2NF violation ($tweet\_id \to author\_id$) that is completely unused by feed queries. Removing it saves write I/O on every fan-out insert.
-2. **`notifications` Domain CHECK Constraint**: Adding an explicit database integrity constraint:
+Migration `backend/src/migrations/007_schema_sync_and_integrity.sql` applies the fixes proposed by the audit:
+1. **`feed_entries.author_id` removed.** It was a 2NF violation (`tweet_id -> author_id`) and no feed query used it.
+   `tweets.is_reply` (derivable from `parent_tweet_id IS NOT NULL`) was removed for the same reason.
+2. **`notifications` domain CHECK** `chk_notifications_tweet_target`:
    ```sql
-   ALTER TABLE notifications ADD CONSTRAINT chk_notifications_tweet_target
    CHECK (
      (type = 'follow' AND tweet_id IS NULL) OR
-     (type IN ('like', 'retweet', 'reply', 'mention') AND tweet_id IS NOT NULL)
-   );
+     (type IN ('like','retweet','reply','mention','post') AND tweet_id IS NOT NULL)
+   )
    ```
-   This ensures polymorphic notification rows strictly preserve valid state transitions at the database engine level.
+   Added `NOT VALID` first, then validated; if old rows break it the migration prints a NOTICE and the clean-up SQL
+   instead of failing.
+3. **Application-enforced partition keys are now backed by the database where possible.**
+   - `trg_tweets_parent_exists`: a reply must point to an existing, non-deleted parent (the FK cannot be declared
+     because of partitioning, see section 8).
+   - Like / retweet counter triggers filter on `(id, created_at)` so only one partition is touched.
+   - Section G of the migration repairs `tweet_created_at` copies that were truncated to milliseconds by the Node
+     driver (Postgres keeps microseconds). The API now reads the key as text (`created_at::text`) and casts it back
+     with `::timestamptz`, so the copies are exact.
+4. **Polls** (`polls`, `poll_options`, `poll_votes`) have **no FK to `tweets`**, consistent with the partitioning /
+   archival design (the same reason as section 8). They are tied to a tweet by application logic inside one transaction.
+
+### Deliberate denormalization kept
+`poll_votes` stores `poll_id` *and* `option_id`. `option_id -> poll_id` makes it formally non-BCNF, but the composite FK
+`(poll_id, option_id) -> poll_options` plus `PRIMARY KEY (poll_id, user_id)` is what enforces "one vote per user per
+poll"; dropping `poll_id` would make that rule impossible to express as a key. Same category as the counters in section 7.

@@ -8,3 +8,28 @@
   display: flex;
   flex-direction: column;
 }
+
+.feed-mode {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-md) var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.feed-mode select {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  font-size: var(--text-sm);
+}
+
+.feed-new-posts {
+  display: block;
+  margin: var(--space-sm) auto;
+  position: sticky;
+  top: calc(var(--header-height) + 4px);
+  z-index: 5;
+}

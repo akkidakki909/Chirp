@@ -3,9 +3,10 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
   FiHome, FiSearch, FiBell, FiMail, FiBookmark,
-  FiUser, FiFeather, FiSun, FiMoon, FiMoreHorizontal, FiLogOut
+  FiUser, FiFeather, FiSun, FiMoon, FiMoreHorizontal, FiLogOut, FiBarChart2, FiShield
 } from 'react-icons/fi';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { useSocketEvent } from '../../context/SocketContext';
 import { apiClient } from '../../api/client';
 import './Sidebar.css';
 
@@ -15,8 +16,11 @@ const navItems = [
   { path: '/notifications', icon: FiBell, label: 'Notifications' },
   { path: '/messages', icon: FiMail, label: 'Messages' },
   { path: '/bookmarks', icon: FiBookmark, label: 'Bookmarks' },
+  { path: '/analytics', icon: FiBarChart2, label: 'Analytics' },
   { path: '/profile', icon: FiUser, label: 'Profile' },
 ];
+
+const adminItem = { path: '/admin', icon: FiShield, label: 'Admin' };
 
 export default function Sidebar() {
   const { user, logout } = useAuth();
@@ -24,7 +28,36 @@ export default function Sidebar() {
   const navigate = useNavigate();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [counts, setCounts] = useState({ notifications: 0, messages: 0 });
-  useEffect(() => { let live = true; const load = async () => { try { const [n,m] = await Promise.all([apiClient.get('/notifications/unread-count'), apiClient.get('/messages/unread-count')]); if(live) setCounts({notifications:n.data.count||0,messages:m.data.count||0}); } catch (e) { console.warn('Could not refresh sidebar counts', e.message); } }; load(); const timer=setInterval(load,15000); window.addEventListener('focus',load); return()=>{live=false;clearInterval(timer);window.removeEventListener('focus',load);}; }, []);
+  const loadCounts = useCallback(async () => {
+    try {
+      const [n, m] = await Promise.all([
+        apiClient.get('/notifications/unread-count'),
+        apiClient.get('/messages/unread-count'),
+      ]);
+      setCounts({ notifications: n.data.count || 0, messages: m.data.count || 0 });
+    } catch (e) {
+      console.warn('Could not refresh sidebar counts', e.message);
+    }
+  }, []);
+
+  // Sockets give instant updates; the slow poll + focus refresh is only a safety net.
+  useEffect(() => {
+    loadCounts();
+    const timer = setInterval(loadCounts, 60000);
+    window.addEventListener('focus', loadCounts);
+    return () => { clearInterval(timer); window.removeEventListener('focus', loadCounts); };
+  }, [loadCounts]);
+  useSocketEvent('notification', loadCounts);
+  useSocketEvent('message', loadCounts);
+
+  const isStaff = user?.role === 'admin' || user?.role === 'moderator';
+  const items = isStaff ? [...navItems, adminItem] : navItems;
+
+  const handleLogout = () => {
+    setShowUserMenu(false);
+    logout();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <aside className="sidebar" id="main-sidebar">
@@ -37,7 +70,7 @@ export default function Sidebar() {
 
         {/* Navigation */}
         <nav className="sidebar-nav">
-          {navItems.map((item) => (
+          {items.map((item) => (
             <NavLink
               key={item.path}
               to={item.path}
@@ -75,23 +108,13 @@ export default function Sidebar() {
             <span className="sidebar-user-handle text-secondary truncate">{user?.handle}</span>
           </div>
           <FiMoreHorizontal className="sidebar-user-more" />
-          <button
-           className="user-menu-item text-danger"
-             onClick={() => {
-             setShowUserMenu(false);
-             logout();
-               navigate('/login', { replace: true });
-               }}
->
-  <FiLogOut /> Log out
-</button>
 
           {showUserMenu && (
             <div className="user-menu animate-slide-up" id="user-menu">
               <button className="user-menu-item" onClick={() => navigate('/profile')}>
                 <FiUser /> View Profile
               </button>
-              <button className="user-menu-item text-danger" onClick={() => { setShowUserMenu(false); navigate('/'); window.location.reload(); }}>
+              <button className="user-menu-item text-danger" onClick={handleLogout}>
                 <FiLogOut /> Log out
               </button>
             </div>

@@ -1,7 +1,7 @@
 
 import { useState } from 'react';
 import { FiX, FiAlertTriangle } from 'react-icons/fi';
-import { reportReasons } from '../../data/mockData';
+import { reportReasons } from '../../utils/format';
 import { apiClient } from '../../api/client';
 import './ReportModal.css';
 

@@ -1,0 +1,224 @@
+# Chirp — Twitter Clone (DBMS Course Project)
+
+Chirp is a Twitter-style app built to demonstrate database-management concepts on a real stack:
+**React + Vite** (frontend) · **Express** (API) · **PostgreSQL** (partitioned `tweets`) · **Redis** (cache, rate limit) · **socket.io** (live events).
+This single file replaces the old `PROJECT.md`, `PROGRESS.md` and the `README_*.txt` patch notes. The scrolling change log is at the bottom.
+
+## 1. Quick start
+
+```bash
+# 0. Prerequisites: Node 18+, PostgreSQL 14+ (16 recommended), Redis
+# 1. Database (once): create it and apply the original migrations in order
+createdb chirp
+#   001_init.sql, 002_queries_reference.sql, 003_social_features.sql,
+#   004_media_bookmarks.sql, 006_trending_edit_intent_neutrality.sql   (005 duplicates 004; skip it)
+# 2. Configure the backend
+cd backend
+cp .env.example .env          # then edit: DATABASE_URL (your real password), JWT_SECRET
+npm install
+npm run migrate:sync          # applies 007 using the same connection as the app (no psql needed)
+npm run seed                  # optional demo data (users like aditya_dev@example.com, password `password123`)
+npm run make-admin -- you@example.com     # gives that account the admin role
+npm run dev                   # API on http://localhost:5000 (PORT in .env)
+# 3. Frontend
+cd ../frontend
+cp .env.example .env          # VITE_API_URL=http://localhost:5000/api
+npm install
+npm run dev                   # http://localhost:5173
+```
+
+Health check: `GET /api/health` -> `{ "db": "up", "redis": "up" }`. Redis is optional at runtime: if it is down the API
+**fails open** (no cache, no rate limit) instead of erroring.
+
+### Environment variables (`backend/.env`)
+| Variable | Meaning |
+|---|---|
+| `PORT` | API port (default 5000) |
+| `DATABASE_URL` | `postgresql://postgres:PASSWORD@localhost:5432/chirp` (URL-encode special characters in the password) |
+| `REDIS_URL` | `redis://localhost:6379` |
+| `JWT_SECRET` | long random string |
+| `CLIENT_ORIGIN` | frontend origin for CORS (default `http://localhost:5173`) |
+| `SEED_DEMO_MESSAGES` | `true` = create fake demo conversations in Messages (off by default) |
+| `PUBLIC_API_URL` | origin used to build image URLs |
+
+## 2. Architecture
+
+```
+React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by month)
+      \--socket.io (JWT handshake, room user:<id>)--/          \--ioredis--> Redis (30 s trending cache, rate limits)
+```
+- **Feed, two strategies** (toggle on Home, benchmark on Analytics): *pull* joins `follows` at read time; *fan-out* reads
+  `feed_entries`, filled by a trigger when someone posts. Both return identical posts (tested) and use keyset (cursor) pagination.
+- **Threads:** recursive CTE over `parent_tweet_id`.
+- **Search:** `tsvector` + GIN, prefix matching, `#tag` lookup, user search.
+- **Trending:** Postgres is the source of truth, Redis caches it for 30 s (invalidated when a post is created/edited).
+- **Counters** (likes, reposts, replies, followers, posts) are maintained by triggers; soft-deleted posts decrement them.
+- **Polls:** `polls`, `poll_options`, `poll_votes`; one vote per user (PK), expiry enforced by a trigger.
+- **Live events:** authenticated socket.io: `notification` (follow, like, repost, reply, mention, post) and `message`.
+- **Language analysis & intent:** each post gets sentiment + opinion strength (`utils/language.js`) and an author-chosen intent.
+- **Moderation:** reports, admin panel (`/admin`), soft-delete, disabled accounts lose access immediately.
+
+## 3. API reference (all under `/api`)
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` |
+| Tweets | `POST /tweets` (text, image, intent, poll), `GET /tweets/:id/thread`, `PATCH /tweets/:id` (edit), `GET /tweets/:id/history`, `DELETE /tweets/:id` |
+| Feed | `GET /feed?mode=pull\|fanout&limit&cursor`, `GET /feed/benchmark?runs=N&explain=1` |
+| Engagement | `POST/DELETE /likes/:id`, `POST/DELETE /retweets/:id` |
+| Polls | `POST /polls/:pollId/vote`, `GET /polls/:pollId` |
+| Social | `POST/DELETE /follows/:userId`, `GET /profiles/:username`, `GET /profiles/suggestions` |
+| Discovery | `GET /search?q=`, `GET /trending` |
+| Bookmarks | `GET /bookmarks`, `POST/DELETE /bookmarks/:tweetId` |
+| Messages / Notifications | `GET /messages/conversations`, `GET/POST /messages/with/:userId`, `GET /notifications`, `PATCH /notifications/read-all` |
+| Analytics | `GET /analytics/overview`, `/top-tweets`, `/leaderboard`, `/my-rankings`, `POST /analytics/refresh` (materialized view) |
+| Reports / Admin | `POST /reports`, `/admin/*` (admin or moderator role) |
+| System | `GET /health` |
+
+## 4. Database design
+- 9 core tables normalized to BCNF; walkthrough UNF -> BCNF in [`docs/NORMALIZATION.md`](docs/NORMALIZATION.md).
+- `tweets` is **RANGE-partitioned by month** (PK `(id, created_at)`). Child tables keep `tweet_created_at` so lookups prune to one
+  partition. `ensure_tweets_partitions(12)` creates -2..+12 months; the server runs it at start and every 12 h.
+- Deliberate denormalization: counters, `search_vector`, `tweet_created_at` copies, `feed_entries`, `poll_votes.poll_id`.
+- Materialized view `top_tweets_week`; window functions (RANK, running SUM OVER) in Analytics.
+- Migrations are idempotent (`migrate:sync` can be run repeatedly).
+
+### Useful scripts (`backend/`)
+| Command | What it does |
+|---|---|
+| `npm run migrate:sync [-- file.sql]` | applies a migration with the app's own connection settings |
+| `npm run schema-report` | writes `schema_report.json` (structure only, no passwords or row data) |
+| `npm run iso-demo` | isolation-level demo: lost update, SERIALIZABLE retry, `FOR UPDATE`, atomic UPDATE |
+| `npm run make-admin -- email [role]` | set role admin / moderator / user |
+| `npm run refresh-views` | refresh the materialized view |
+
+## 5. Troubleshooting
+- **`column "role" does not exist`, `relation "reports" does not exist`, edit fails** -> run `npm run migrate:sync`.
+- **Insert fails with "no partition of relation tweets found"** -> run `npm run migrate:sync` (creates future months).
+- **Notice about `chk_notifications_tweet_target`** -> old bad notification rows exist. Clean and validate:
+  ```sql
+  DELETE FROM notifications WHERE NOT ((type='follow' AND tweet_id IS NULL)
+     OR (type IN ('like','retweet','reply','mention','post') AND tweet_id IS NOT NULL));
+  ALTER TABLE notifications VALIDATE CONSTRAINT chk_notifications_tweet_target;
+  ```
+- **Redis down** -> the app keeps working (no cache/rate limiting); check `/api/health`.
+- **Images blank** -> set `PUBLIC_API_URL`.
+
+## 6. Files that are obsolete (safe to delete)
+`frontend/src/data/mockData.js`, `tempCodeRunnerFile.cpp`, `tempCodeRunnerFile.exe`, `PROJECT.md`, `PROGRESS.md`,
+`README_ADMIN_PANEL.txt`, `README_CHIRP_FIXES.txt`, `README_DATABASE_FIX.txt`, `README_MEDIA_BOOKMARKS_EMOJI_PATCH.txt`,
+`TRENDING_EDIT_INTENT_SETUP.md`, `frontend/README.md`; optionally `backend/src/migrations/005_bookmarks_only.sql` (duplicates 004).
+
+## 7. History from the earlier READMEs (condensed)
+- Phases 1–8: schema, triggers (counters, fan-out, search vector), materialized view, auth, tweets/threads, feed, follows,
+  likes/retweets, search, trending, analytics, seed script, socket scaffold.
+- Later patches: social features (003), media + bookmarks + emoji (004), trending / edit history / intent / neutrality (006),
+  admin panel and reports, "fix" patches for DB column mismatches. All of those are now covered by migrations 001–007.
+
+
+---
+
+## Change log (newest entries at the bottom)
+
+Every entry lists the files touched. `pool.js`, `redis.js` and your `backend/.env` / Postgres / Redis
+connection settings are **never modified** by any change below.
+
+### 2026-11-28 — Session start / audit
+- Read the whole project (READMEs, 6 migrations, 15 route files, all frontend pages).
+- Findings that drive the changes below: code used `users.role`, a `reports` table, `tweets.sentiment`,
+  `tweets.opinion_strength` and `tweet_edit_history.old_content` that **no migration creates**; the UI never
+  called the likes/retweets/search/analytics APIs; no register page; no socket client; polls were UI-only;
+  `.env.example` contained a real-looking DB password; tweet partitions only existed until ~Nov 2026.
+
+### Stage 1 — Database: `backend/src/migrations/007_schema_sync_and_integrity.sql` (NEW)
+One idempotent, non-destructive migration (tested twice in a row on a copy of the 001–006 schema with data):
+- **Schema sync:** adds `users.role`, `tweets.sentiment`, `tweets.opinion_strength`, the `reports` table, and makes
+  `tweet_edit_history.old_content` (if it exists in your hand-patched DB) nullable.
+- **Normalization fixes from `docs/NORMALIZATION.md` §9 applied:** drops `feed_entries.author_id`, drops the derivable
+  `tweets.is_reply`, adds the `chk_notifications_tweet_target` CHECK (added `NOT VALID`, then validated; if old rows
+  violate it you get a NOTICE with the fix instead of a failure).
+- **Trigger fixes:** like/retweet counters now include `created_at` (single-partition pruning); soft-deleting a post now
+  decrements `posts_count` / parent `reply_count`; new `trg_tweets_parent_exists` makes "reply must have an existing
+  parent" a database rule; fan-out only for top-level posts; new follow/unfollow triggers back-fill/clean `feed_entries`
+  so fan-out and pull feeds return the same posts; one-time back-fill + counter re-sync.
+- **Partitions:** `ensure_tweets_partitions(12)` creates months from -2 to +12. The original script only went ~2 months
+  past the day you created the DB — **inserts would have started failing in December 2026**. The server also calls this
+  on every start.
+- **Polls:** `polls`, `poll_options`, `poll_votes` (one vote per user per poll via PK, voting after expiry blocked by a
+  trigger, `vote_count` kept by a trigger).
+
+### Stage 2 — Backend (all under `backend/src/`)
+**Important bug found & fixed (timestamp round-trip).** Node's `pg` turns Postgres timestamps (microseconds) into JS `Date`
+(milliseconds). The old code read `tweets.created_at`, passed it back as a parameter and compared with `=` against the
+partition key, so those comparisons silently never matched. Likes/bookmarks/hashtags/edit history/reports stored
+*truncated* copies, so **trending, the bookmark list, `isLiked` flags and post editing lost rows**. Now `created_at` is read as
+text (`created_at::text`) and cast back with `::timestamptz` (`routes/engagement.js`, `bookmarks.js`, `tweets.js`,
+`reports.js`, `utils/polls.js`); migration 007 section G **repairs existing rows** (only rows that differ are touched).
+
+New files: `realtime.js`, `utils/language.js`, `utils/tweetShape.js`, `utils/polls.js`, `utils/notify.js`,
+`routes/polls.js`, `scripts/migrate.js`, `scripts/schemaReport.js`, `scripts/makeAdmin.js`, `scripts/isolationDemo.js`.
+
+| File | Change |
+|---|---|
+| `middleware/auth.js` | `requireAuth` now also checks the account still exists / is not disabled (old tokens of disabled users were still valid). Reads only `deleted_at`, so it works before migration 007. |
+| `routes/auth.js` | Validation (username rule = DB CHECK, password >= 8, email format); case-insensitive email login; `try/catch` around login (a DB error used to crash the request); 400 instead of 500 for CHECK violations. |
+| `routes/engagement.js` | Likes/reposts return the new counts; **new `DELETE /api/retweets/:id`**; notification only on a *new* like/repost; Redis rate-limit **fails open** if Redis is down. |
+| `routes/follows.js`, `routes/profiles.js` | Shared `followUser()`; notification only for a new follow; **new `GET /api/profiles/suggestions`**; profile posts use the common tweet shape (flags + polls). |
+| `routes/tweets.js` | Tweet + poll + hashtags in **one transaction**; `old_content` bug removed (edit works); hashtags re-synced on edit; `@mention` notifications; reply to a missing parent -> 404 (DB trigger); thread ignores deleted replies; correct edit history; image extension from verified MIME; uploaded files cleaned up when a post is rejected. |
+| `routes/feed.js` | One shared query builder for `pull` / `fanout`; viewer flags; microsecond-exact cursor; `nextCursor` is `null` on the last page; cache only for older pages; **benchmark now runs N iterations (avg/median/p95/min/max) and `?explain=1` returns `EXPLAIN (ANALYZE, BUFFERS)`**. |
+| `routes/search.js` | `GET /api/search?q=` now returns `{tweets, users, hashtags}`: prefix full-text search, `#tag` lookup, user search. |
+| `routes/trending.js` | Decision recorded: **Postgres is the source of truth, Redis is a 30 s cache-aside** (fails open). |
+| `routes/analytics.js` | Author names on top tweets; **new** `POST /refresh` (materialized view), `GET /overview` (totals, rows per partition, 14-day running total via window function). |
+| `routes/bookmarks.js`, `routes/messages.js` | Common tweet shape; demo "fake conversations" are now **off** unless `SEED_DEMO_MESSAGES=true`; live `message` socket event. |
+| `server.js` | **Sockets now require the JWT** (the old `identify` event let anyone join anyone's room); `/api/health` reports Postgres and Redis separately; partitions auto-created at start and every 12 h; Redis errors logged (throttled) instead of spamming; `/api/polls` mounted. |
+| `package.json`, `.env.example` | Scripts `migrate:sync`, `schema-report`, `iso-demo`, `make-admin`. `.env.example` no longer contains a real password. |
+| `scripts/seed.js` | Seeds hashtag links (trending/search have data) and makes the first demo user an admin. |
+
+Tested against a throw-away PostgreSQL 16 + Redis: **78 end-to-end API checks pass** (auth, polls, pull vs fan-out parity,
+pagination, likes/reposts, search, trending cache, edit/history, soft-delete counters, unfollow clean-up, disabled-account
+tokens, admin/reports, authenticated sockets, live notification + message events). Migration 007 was also run on a
+simulated hand-patched database (existing `role` column kept, partial `reports` table completed, `old_content` made nullable).
+
+### Stage 3 — Frontend (all under `frontend/src/`)
+New: `context/SocketContext.jsx` (authenticated socket + `useSocketEvent`), `utils/format.js`, `components/Social/FollowButton.jsx`,
+`pages/Analytics.jsx/.css`, `frontend/.env.example`. Added `socket.io-client` to `package.json`.
+
+| File | Change |
+|---|---|
+| `api/client.js`, `main.jsx` | exports `API_ORIGIN`; 401 interceptor logs out; `SocketProvider` mounted |
+| `context/AuthContext.jsx`, `pages/Login.jsx`, `App.jsx` | **registration** (login/sign-up in one page, `/register`), `/analytics` route |
+| `components/Post/PostCard.jsx` | likes/reposts **persist** (optimistic with rollback), share copies link, real edit history, delete own post |
+| `components/Post/PollComponent.jsx`, `ComposePost.jsx` | real polls (vote persists, duration, options) |
+| `pages/HomeFeed.jsx` (+css) | pull / fan-out switch with timing, "Load more" (cursor), live "N new posts" pill |
+| `pages/Explore.jsx`, `components/Layout/RightPanel.jsx` | real search (tweets/users/hashtags), real trending and who-to-follow |
+| `pages/Profile.jsx`, `Notifications.jsx`, `Messages.jsx`, `PostDetail.jsx` | mock data removed; live socket events; `?user=` deep link; thread indentation + parent link |
+| `components/Layout/Sidebar.jsx` | live unread badges, Analytics/Admin links, one working logout |
+| `pages/Analytics.jsx` | totals, partitions, pull-vs-fan-out benchmark with `EXPLAIN`, window-function rankings, materialized view refresh |
+| `frontend/src/data/mockData.js` | **no longer imported anywhere — delete it** |
+
+Backend follow-up in this stage: posting or editing a post with hashtags now clears the trending cache (`invalidateTrendingCache()`),
+because the 30 s cache showed an empty list right after the first hashtag post.
+
+**Tests (throw-away Postgres 16 + Redis):** 78/78 API checks and 22/22 browser (Playwright) checks pass — register, poll, like/repost/vote
+survive reload, live "followed you" notification, live new-post pill, fan-out mode, trending -> hashtag search, analytics benchmark,
+message deep link, logout. Frontend production build passes.
+
+### Docs
+- `README.md` is now the only README (this file). `docs/NORMALIZATION.md` §9 updated: migration 007 is applied, `poll_votes` denormalization explained.
+
+### 2026-11-29 — Fix: seed failed with `tweets_sentiment_check`
+Cause: your database already had a hand-made `tweets.sentiment` column whose default (`'neutral'`, lowercase) did not satisfy
+its own CHECK (`Positive/Negative/Neutral/Mixed`). Migration 007 (section A2) now drops the old check, sets the default to `'Neutral'`,
+normalises existing values, and re-adds the check. Re-run `npm run migrate:sync`, then `npm run seed`. Tested on a simulated copy of that state.
+
+### 2026-11-29 — Fix: Trending empty right after seeding
+`scripts/seed.js` had the same millisecond-vs-microsecond timestamp bug as the old routes (it passed a JS `Date` back as the
+partition key), so seeded hashtags/likes did not match their tweets and Trending stayed empty. Seed now uses `created_at::text` / `::timestamptz`.
+For a database that was already seeded with the old script: run `npm run migrate:sync` once more (section G repairs the truncated keys), then reload.
+
+### 2026-11-29 — Fix: "Could not create post" when a post had a poll
+Backend log: `null value in column "question" of relation "polls" violates not-null constraint` and `column o.label does not exist`.
+Cause: the database already contained an older, hand-made poll schema (`polls.question NOT NULL`, `poll_options` without `label`) that no
+migration file defines, so `CREATE TABLE IF NOT EXISTS` skipped the correct tables. Migration 007 (new section E0) now detects that shape,
+renames the old tables to `polls_legacy`, `poll_options_legacy`, `poll_votes_legacy` (data kept, nothing dropped) and creates the new ones.
+Runs once; re-running is a no-op. Tested on a simulated copy of the old schema, including a real post with text + emoji + image + poll.
+You can drop the `*_legacy` tables later if you do not need them.

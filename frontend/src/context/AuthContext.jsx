@@ -86,6 +86,18 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
+  const register = async ({ username, displayName, email, password }) => {
+    const { data } = await apiClient.post('/auth/register', { username, displayName, email, password });
+
+    localStorage.setItem('token', data.token);
+    localStorage.setItem('chirp_user', JSON.stringify(data.user));
+
+    setUser(data.user);
+    setIsAuthenticated(true);
+
+    return data.user;
+  };
+
   const logout = () => {
     localStorage.removeItem('token');
     localStorage.removeItem('chirp_user');
@@ -110,6 +122,7 @@ export function AuthProvider({ children }) {
         isAuthenticated,
         loading,
         login,
+        register,
         logout,
         updateProfile,
       }}

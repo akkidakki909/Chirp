@@ -48,21 +48,41 @@ async function seed() {
   // a handful of tweets per user
   for (const uid of userIds) {
     for (const content of SAMPLE_TWEETS) {
-      await query(`INSERT INTO tweets (user_id, content) VALUES ($1,$2)`, [uid, content]);
+      const { rows: [tweet] } = await query(
+        `INSERT INTO tweets (user_id, content) VALUES ($1,$2) RETURNING id, created_at::text AS created_at`, [uid, content]
+      );
+      // link hashtags exactly like the POST /api/tweets route does, so trending/search have data
+      for (const [, tag] of content.matchAll(/#(\w+)/g)) {
+        const { rows: [h] } = await query(
+          `INSERT INTO hashtags (tag) VALUES ($1) ON CONFLICT (tag) DO UPDATE SET tag = EXCLUDED.tag RETURNING id`,
+          [tag.toLowerCase()]
+        );
+        await query(
+          `INSERT INTO tweet_hashtags (tweet_id, tweet_created_at, hashtag_id) VALUES ($1,$2::timestamptz,$3) ON CONFLICT DO NOTHING`,
+          [tweet.id, tweet.created_at, h.id]
+        );
+      }
     }
   }
 
   // random likes
-  const { rows: tweets } = await query(`SELECT id, created_at FROM tweets`);
+  const { rows: tweets } = await query(`SELECT id, created_at::text AS created_at FROM tweets`);
   for (const uid of userIds) {
     for (const t of tweets.slice(0, 5)) {
       await query(
-        `INSERT INTO likes (user_id, tweet_id, tweet_created_at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+        `INSERT INTO likes (user_id, tweet_id, tweet_created_at) VALUES ($1,$2,$3::timestamptz) ON CONFLICT DO NOTHING`,
         [uid, t.id, t.created_at]
       );
     }
   }
 
+  // first demo user becomes the admin so /admin can be tried (needs migration 007)
+  try {
+    await query(`UPDATE users SET role = 'admin' WHERE username = $1`, [DEMO_USERS[0].username]);
+    console.log(`${DEMO_USERS[0].username}@example.com is an admin (password: password123).`);
+  } catch (error) {
+    console.warn('Could not set admin role (run `npm run migrate:sync` first):', error.message);
+  }
   console.log(`Seeded ${userIds.length} users and ${tweets.length} tweets.`);
   await pool.end();
 }

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { formatCount } from '../../data/mockData';
+import { formatCount } from '../../utils/format';
 import { formatDistanceToNow } from 'date-fns';
 import {
   FiMessageCircle, FiRepeat, FiHeart, FiBookmark,
@@ -29,7 +29,6 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
   );
   const [bookmarked, setBookmarked] = useState(post.isBookmarked);
   const [showMenu, setShowMenu] = useState(false);
-  const [showEditHistory, setShowEditHistory] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState(post.content || '');
   const [editIntent, setEditIntent] = useState(post.intent || 'discussion');
@@ -40,8 +39,20 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
   const [hasBeenEdited, setHasBeenEdited] = useState(Boolean(post.isEdited || post.editCount > 0));
   const [showReport, setShowReport] = useState(false);
   const [animateLike, setAnimateLike] = useState(false);
+  const [history, setHistory] = useState(null);
+  const [deleted, setDeleted] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  if (!user) return null;
+  // keep local counters in sync if the parent reloads this post (e.g. after a feed refresh)
+  useEffect(() => {
+    setLiked(Boolean(post.isLiked));
+    setReposted(Boolean(post.isReposted));
+    setBookmarked(Boolean(post.isBookmarked));
+    setLikesCount(post.likes ?? post.likeCount ?? 0);
+    setRepostsCount(post.reposts ?? post.retweetCount ?? 0);
+  }, [post.id, post.isLiked, post.isReposted, post.isBookmarked, post.likes, post.reposts, post.likeCount, post.retweetCount]);
+
+  if (!user || deleted) return null;
 
   const isOwner = String(currentUser?.id) === String(post.userId ?? user.id);
   const saveEdit = async (e) => {
@@ -60,22 +71,82 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
 
   const timeAgo = formatDistanceToNow(new Date(post.createdAt), { addSuffix: true });
 
-  const handleLike = (e) => {
+  // Likes and reposts are saved in PostgreSQL (the like_count / retweet_count columns are kept
+  // by database triggers). The UI updates instantly and rolls back if the server refuses.
+  const handleLike = async (e) => {
     e.stopPropagation();
-    setLiked(!liked);
-    setLikesCount((prev) => (liked ? prev - 1 : prev + 1));
-    if (!liked) {
+    const next = !liked;
+    setLiked(next);
+    setLikesCount((prev) => Math.max(prev + (next ? 1 : -1), 0));
+    if (next) {
       setAnimateLike(true);
       setTimeout(() => setAnimateLike(false), 500);
     }
-    onLike?.(post.id);
+    try {
+      const { data } = next
+        ? await apiClient.post(`/likes/${post.id}`)
+        : await apiClient.delete(`/likes/${post.id}`);
+      if (typeof data?.likes === 'number') setLikesCount(data.likes);
+      onLike?.(post.id, next);
+    } catch (error) {
+      setLiked(!next);
+      setLikesCount((prev) => Math.max(prev + (next ? -1 : 1), 0));
+      console.error('Like failed:', error.response?.data || error.message);
+    }
   };
 
-  const handleRepost = (e) => {
+  const handleRepost = async (e) => {
     e.stopPropagation();
-    setReposted(!reposted);
-    setRepostsCount((prev) => (reposted ? prev - 1 : prev + 1));
-    onRepost?.(post.id);
+    const next = !reposted;
+    setReposted(next);
+    setRepostsCount((prev) => Math.max(prev + (next ? 1 : -1), 0));
+    try {
+      const { data } = next
+        ? await apiClient.post(`/retweets/${post.id}`)
+        : await apiClient.delete(`/retweets/${post.id}`);
+      if (typeof data?.reposts === 'number') setRepostsCount(data.reposts);
+      onRepost?.(post.id, next);
+    } catch (error) {
+      setReposted(!next);
+      setRepostsCount((prev) => Math.max(prev + (next ? -1 : 1), 0));
+      console.error('Repost failed:', error.response?.data || error.message);
+    }
+  };
+
+  const handleShare = async (e) => {
+    e.stopPropagation();
+    const link = `${window.location.origin}/post/${post.id}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      window.prompt('Copy this link:', link);
+    }
+  };
+
+  const openHistory = async (e) => {
+    e.stopPropagation();
+    try {
+      const { data } = await apiClient.get(`/tweets/${post.id}/history`);
+      setHistory(data.history || []);
+    } catch (error) {
+      console.error('Could not load edit history:', error.response?.data || error.message);
+    }
+  };
+
+  // If a parent passes onDelete it performs the API call (HomeFeed does); otherwise do it here.
+  const handleDelete = async (e) => {
+    e?.stopPropagation();
+    setShowMenu(false);
+    if (onDelete) { onDelete(post.id); return; }
+    if (!window.confirm('Delete this post?')) return;
+    try {
+      await apiClient.delete(`/tweets/${post.id}`);
+      setDeleted(true);
+    } catch (error) {
+      console.error('Delete failed:', error.response?.data || error.message);
+    }
   };
 
   const handleBookmark = async (e) => {
@@ -116,7 +187,7 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
               {hasBeenEdited && (
                 <button
                   className="post-edited badge badge-accent"
-                  onClick={(e) => { e.stopPropagation(); setShowEditHistory(true); }}
+                  onClick={openHistory}
                   title="View edit history"
                 >
                   <FiEdit3 size={10} /> Edited · {editCount} {editCount === 1 ? 'time' : 'times'}
@@ -135,7 +206,7 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
                   <FiFlag size={16} /> Report post
                 </button>
                 {isOwner && <button className="post-menu-item" onClick={() => { setEditContent(displayContent); setEditIntent(post.intent || 'discussion'); setEditing(true); setShowMenu(false); }}><FiEdit3 size={16} /> Edit post</button>}
-                {isOwner && <button className="post-menu-item text-danger" onClick={() => onDelete?.(post.id)}><FiTrash2 size={16} /> Delete post</button>}
+                {isOwner && <button className="post-menu-item text-danger" onClick={handleDelete}><FiTrash2 size={16} /> Delete post</button>}
               </div>
             )}
           </div>
@@ -186,17 +257,18 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
             <button className={`post-action action-bookmark ${bookmarked ? 'bookmarked' : ''}`} onClick={handleBookmark}>
               <FiBookmark size={18} />
             </button>
-            <button className="post-action action-share" onClick={(e) => e.stopPropagation()}>
+            <button className="post-action action-share" onClick={handleShare} title="Copy link">
               <FiShare size={18} />
+              {copied && <span>Copied</span>}
             </button>
           </div>
         </div>
       </article>
 
-      {showEditHistory && (
+      {history && (
         <EditHistoryModal
-          editHistory={post.editHistory}
-          onClose={() => setShowEditHistory(false)}
+          editHistory={history}
+          onClose={() => setHistory(null)}
         />
       )}
 

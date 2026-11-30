@@ -11,6 +11,7 @@ import {
   FiFeather,
 } from 'react-icons/fi';
 import { apiClient } from '../api/client';
+import { useSocketEvent } from '../context/SocketContext';
 import './Notifications.css';
 
 const icons = {
@@ -38,8 +39,8 @@ export default function Notifications() {
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
-  const loadNotifications = useCallback(async () => {
-    setLoading(true);
+  const loadNotifications = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError('');
 
     try {
@@ -55,6 +56,9 @@ export default function Notifications() {
   useEffect(() => {
     loadNotifications();
   }, [loadNotifications]);
+
+  // Live: a new notification arrives over the socket -> refresh the list quietly.
+  useSocketEvent('notification', () => loadNotifications(true));
 
   const markRead = async (notification) => {
     if (notification.is_read) return;
@@ -92,7 +96,7 @@ export default function Notifications() {
           >
             Mentions
           </button>
-          <button className="tab" onClick={loadNotifications}>
+          <button className="tab" onClick={() => loadNotifications()}>
             Refresh
           </button>
         </div>

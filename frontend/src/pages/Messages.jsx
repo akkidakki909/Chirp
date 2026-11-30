@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useSocketEvent } from '../context/SocketContext';
 import { formatDistanceToNow } from 'date-fns';
 import { useAuth } from '../context/AuthContext';
 import { apiClient } from '../api/client';
@@ -24,6 +26,7 @@ export default function Messages() {
   const [messageText, setMessageText] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [params, setParams] = useSearchParams();
 
   const loadConversations = async () => {
     try {
@@ -49,6 +52,24 @@ export default function Messages() {
       setError(e.response?.data?.error || 'Could not load this conversation.');
     }
   };
+
+  // /messages?user=<id> (the "Message" button on a profile) opens that conversation directly.
+  const targetUser = params.get('user');
+  useEffect(() => {
+    if (!targetUser) return;
+    setParams({}, { replace: true });
+    openThread(mapConversation({ userId: targetUser }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetUser]);
+
+  // Live: a message arrives over the socket.
+  useSocketEvent('message', ({ message } = {}) => {
+    if (message && active && String(message.sender_id) === String(active.userId)) {
+      setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, mapMessage(message)]));
+      apiClient.get(`/messages/with/${active.userId}`).catch(() => {}); // marks it as read on the server
+    }
+    loadConversations();
+  });
 
   const startConversation = async () => {
     const username = window.prompt('Enter the exact username (without @):');

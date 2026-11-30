@@ -18,22 +18,35 @@ function toPublicUser(u) {
 }
 
 router.post('/register', async (req, res) => {
-  const { username, displayName, email, password } = req.body;
+  const username = String(req.body.username || '').trim();
+  const displayName = String(req.body.displayName || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const password = String(req.body.password || '');
+
   if (!username || !displayName || !email || !password) {
     return res.status(400).json({ error: 'username, displayName, email, password are required' });
   }
+  // Same rule as the database CHECK on users.username
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
+    return res.status(400).json({ error: 'Username must be 3-20 characters: letters, numbers or underscore.' });
+  }
+  if (displayName.length > 50) return res.status(400).json({ error: 'Display name must be 50 characters or fewer.' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+  if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+
   try {
     const hash = await bcrypt.hash(password, 10);
     const { rows } = await query(
       `INSERT INTO users (username, display_name, email, password_hash, avatar_url)
        VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [username, displayName, email, hash, `https://api.dicebear.com/7.x/avataaars/svg?seed=${username}`]
+      [username, displayName, email, hash, `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(username)}`]
     );
     const user = rows[0];
     const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
     res.status(201).json({ token, user: toPublicUser(user) });
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Username or email already taken' });
+    if (err.code === '23514') return res.status(400).json({ error: 'Username or other field is not in a valid format.' });
     console.error(err);
     res.status(500).json({ error: 'Registration failed' });
   }
@@ -61,16 +74,21 @@ router.get('/me', requireAuth, async (req, res) => {
 
 
 router.post('/login', async (req, res) => {
-  const { email, password } = req.body;
-  const { rows } = await query('SELECT * FROM users WHERE email = $1 AND deleted_at IS NULL', [email]);
-  const user = rows[0];
-  if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-    return res.status(401).json({ error: 'Invalid email or password' });
+  const email = String(req.body.email || '').trim();
+  const password = String(req.body.password || '');
+  if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
+  try {
+    const { rows } = await query('SELECT * FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL', [email]);
+    const user = rows[0];
+    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+    const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    res.json({ token, user: toPublicUser(user) });
+  } catch (error) {
+    console.error('Login failed:', error.message);
+    res.status(500).json({ error: 'Login failed. Please try again.' });
   }
-  const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
-  res.json({ token, user: toPublicUser(user) });
 });
-
-
 
 export default router;

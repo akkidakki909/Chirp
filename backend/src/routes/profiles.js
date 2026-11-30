@@ -1,15 +1,89 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
-const router=Router();
-router.get('/:username',optionalAuth,async(req,res)=>{try{
- const {rows}=await query(`SELECT u.id,u.username,u.display_name,u.bio,u.location,u.website,u.avatar_url,u.banner_url,u.is_verified,u.followers_count,u.following_count,u.posts_count,u.created_at,
- CASE WHEN $2::uuid IS NULL THEN false ELSE EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$2 AND f.followee_id=u.id) END AS is_following
- FROM users u WHERE lower(u.username)=lower($1) AND u.deleted_at IS NULL`,[req.params.username,req.userId||null]);
- if(!rows[0])return res.status(404).json({error:'User not found'});
- const user=rows[0]; const posts=await query(`SELECT t.id,t.user_id,t.content,t.parent_tweet_id,t.like_count,t.retweet_count,t.reply_count,t.created_at,t.image_urls,u.username,u.display_name,u.avatar_url,u.is_verified FROM tweets t JOIN users u ON u.id=t.user_id WHERE t.user_id=$1 AND t.deleted_at IS NULL AND t.is_reply=false ORDER BY t.created_at DESC LIMIT 50`,[user.id]);
- res.json({user,posts:posts.rows.map(t=>({id:t.id,userId:t.user_id,content:t.content,parentTweetId:t.parent_tweet_id,likes:t.like_count||0,reposts:t.retweet_count||0,comments:t.reply_count||0,createdAt:t.created_at,user:{id:t.user_id,username:t.username,displayName:t.display_name,handle:'@'+t.username,avatar:t.avatar_url,isVerified:t.is_verified},images:(t.image_urls||[]).map(url=>url.startsWith('http')?url:`http://localhost:${process.env.PORT||5000}${url}`)}))});
- }catch(e){console.error('profile:',e);res.status(500).json({error:'Could not load profile'});}});
-router.post('/:userId/follow',requireAuth,async(req,res)=>{try{if(req.params.userId===req.userId)return res.status(400).json({error:'Cannot follow yourself'});const r=await query('INSERT INTO follows(follower_id,followee_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING follower_id',[req.userId,req.params.userId]);if(r.rowCount)await query("INSERT INTO notifications(user_id,actor_id,type) VALUES($1,$2,'follow')",[req.params.userId,req.userId]);res.json({following:true});}catch(e){console.error('follow profile:',e);res.status(500).json({error:'Could not follow user'});}});
-router.delete('/:userId/follow',requireAuth,async(req,res)=>{try{await query('DELETE FROM follows WHERE follower_id=$1 AND followee_id=$2',[req.userId,req.params.userId]);res.json({following:false});}catch(e){res.status(500).json({error:'Could not unfollow user'});}});
+import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
+import { attachPolls } from '../utils/polls.js';
+import { followUser } from './follows.js';
+
+const router = Router();
+
+// NEW: "Who to follow" — real users the viewer does not follow yet, most-followed first.
+// (Must be declared before '/:username' or "suggestions" would be treated as a username.)
+router.get('/suggestions', requireAuth, async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 20);
+    const { rows } = await query(
+      `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_url, u.is_verified, u.followers_count
+       FROM users u
+       WHERE u.id <> $1 AND u.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = u.id)
+       ORDER BY u.followers_count DESC, u.created_at DESC
+       LIMIT $2`,
+      [req.userId, limit]
+    );
+    res.json({
+      users: rows.map((u) => ({
+        id: u.id, username: u.username, displayName: u.display_name, handle: `@${u.username}`,
+        bio: u.bio || '', avatar: u.avatar_url || '', isVerified: Boolean(u.is_verified),
+        followersCount: u.followers_count, isFollowing: false,
+      })),
+    });
+  } catch (error) {
+    console.error('suggestions:', error.message);
+    res.status(500).json({ error: 'Could not load suggestions' });
+  }
+});
+
+router.get('/:username', optionalAuth, async (req, res) => {
+  try {
+    const viewer = req.userId || null;
+    const { rows } = await query(
+      `SELECT u.id, u.username, u.display_name, u.bio, u.location, u.website, u.avatar_url, u.banner_url,
+              u.is_verified, u.followers_count, u.following_count, u.posts_count, u.created_at,
+              CASE WHEN $2::uuid IS NULL THEN false
+                   ELSE EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $2 AND f.followee_id = u.id) END AS is_following
+       FROM users u WHERE lower(u.username) = lower($1) AND u.deleted_at IS NULL`,
+      [req.params.username, viewer]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'User not found' });
+    const user = rows[0];
+
+    const posts = await query(
+      `SELECT ${TWEET_COLUMNS}, ${viewerFlags('$2')}
+       FROM tweets t JOIN users u ON u.id = t.user_id
+       WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL
+       ORDER BY t.created_at DESC LIMIT 50`,
+      [user.id, viewer]
+    );
+    const tweets = await attachPolls(posts.rows.map(toApiTweet), viewer);
+    res.json({ user, posts: tweets });
+  } catch (error) {
+    console.error('profile:', error.message);
+    res.status(500).json({ error: 'Could not load profile' });
+  }
+});
+
+router.post('/:userId/follow', requireAuth, async (req, res) => {
+  try {
+    if (req.params.userId === req.userId) return res.status(400).json({ error: 'Cannot follow yourself' });
+    const result = await followUser(req.userId, req.params.userId);
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    res.json({ following: true });
+  } catch (error) {
+    if (error.code === '22P02') return res.status(400).json({ error: 'Invalid user id' });
+    console.error('follow profile:', error.message);
+    res.status(500).json({ error: 'Could not follow user' });
+  }
+});
+
+router.delete('/:userId/follow', requireAuth, async (req, res) => {
+  try {
+    await query('DELETE FROM follows WHERE follower_id = $1 AND followee_id = $2', [req.userId, req.params.userId]);
+    res.json({ following: false });
+  } catch (error) {
+    if (error.code === '22P02') return res.status(400).json({ error: 'Invalid user id' });
+    res.status(500).json({ error: 'Could not unfollow user' });
+  }
+});
+
 export default router;

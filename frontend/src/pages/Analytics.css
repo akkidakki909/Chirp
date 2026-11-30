@@ -1,0 +1,43 @@
+/* Analytics page — uses the app's theme tokens so light/dark both work */
+.an-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: var(--space-md);
+  margin: var(--space-md);
+}
+.an-title { font-size: var(--text-xl); margin-bottom: var(--space-xs); }
+.an-sub { font-size: var(--text-base); margin: var(--space-md) 0 var(--space-xs); }
+.an-hint { margin: var(--space-xs) 0 var(--space-sm); }
+.an-row { display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-sm) 0; flex-wrap: wrap; }
+.an-row select {
+  background: var(--bg-input); color: var(--text-primary);
+  border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 4px 8px;
+}
+.an-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--space-sm); }
+.an-tile {
+  background: var(--bg-secondary); border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md); display: flex; flex-direction: column;
+}
+.an-tile-value { font-size: var(--text-xl); font-weight: 700; }
+.an-chart { width: 100%; height: auto; display: block; }
+.an-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-sm) 0; }
+.an-table th {
+  text-align: left; color: var(--text-tertiary); font-weight: 600;
+  border-bottom: 1px solid var(--border-color); padding: 6px 8px;
+}
+.an-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-color); vertical-align: middle; }
+.an-click { cursor: pointer; }
+.an-click:hover { background: var(--bg-card-hover); }
+.an-inline-bar {
+  display: inline-block; height: 8px; border-radius: 4px; background: var(--color-primary);
+  margin-right: 8px; vertical-align: middle; min-width: 2px;
+}
+.an-bench-row { display: flex; align-items: center; gap: var(--space-sm); margin: 6px 0; }
+.an-bench-label { width: 64px; font-size: var(--text-sm); }
+.an-bench-bar { height: 16px; border-radius: 4px; min-width: 4px; transition: width var(--transition-slow); }
+.an-bench-num { font-size: var(--text-sm); color: var(--text-secondary); white-space: nowrap; }
+.an-plan {
+  background: var(--bg-secondary); color: var(--text-primary); border-radius: var(--radius-md);
+  padding: var(--space-sm); font-size: 11px; overflow-x: auto; white-space: pre;
+}

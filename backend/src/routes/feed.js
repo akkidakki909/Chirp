@@ -2,321 +2,160 @@ import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { cacheGetJSON, cacheSetJSON } from '../db/redis.js';
-
-function analyzeLanguage(text = '') {
-  const value = String(text).toLowerCase();
-  const positive = ['great','excellent','amazing','good','love','wonderful','fantastic','awesome','happy','best','brilliant','helpful','beautiful'];
-  const negative = ['hate','terrible','awful','bad','worst','horrible','stupid','idiot','angry','disgusting','sad','useless','pathetic'];
-  const opinion = ['i think','i feel','in my opinion','i believe','i hate','i love','should','must','clearly','obviously'];
-  const count = words => words.reduce((n, word) => n + (value.match(new RegExp('\\b' + word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g')) || []).length, 0);
-  const pos = count(positive), neg = count(negative), opinionHits = count(opinion);
-  const emotionalPunctuation = (value.match(/[!?]/g) || []).length;
-  const sentiment = pos > neg ? 'Positive' : neg > pos ? 'Negative' : (pos || neg) ? 'Mixed' : 'Neutral';
-  const emotionalWords = pos + neg;
-  const neutralityScore = Math.max(0, Math.min(100, 90 - emotionalWords * 22 - opinionHits * 12 - Math.min(emotionalPunctuation, 4) * 4));
-  const opinionStrength = Math.max(0, Math.min(100, 15 + opinionHits * 28 + emotionalWords * 18 + Math.min(emotionalPunctuation, 4) * 7));
-  return { neutralityScore, sentiment, opinionStrength };
-}
-
+import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
+import { attachPolls } from '../utils/polls.js';
 
 const router = Router();
 
-// GET /api/feed
-// GET /api/feed?mode=pull
-// GET /api/feed?mode=fanout
+// Microsecond-exact ISO timestamp used as the pagination cursor (a JS Date only keeps milliseconds,
+// which could make cursor pagination skip posts created within the same millisecond).
+const CURSOR_COLUMN = `to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts`;
+
+// The two feed strategies the project compares. Both return identical columns so the
+// benchmark is apples-to-apples.
+//   pull   : read time  — find followed users' tweets with a join/semi-join
+//   fanout : write time — read the precomputed feed_entries rows (filled by trg_tweets_fanout)
+function feedSql(mode) {
+  const select = `SELECT ${TWEET_COLUMNS}, ${viewerFlags('$1')}, ${CURSOR_COLUMN}`;
+  if (mode === 'fanout') {
+    return `${select}
+      FROM feed_entries f
+      JOIN tweets t ON t.id = f.tweet_id AND t.created_at = f.tweet_created_at
+      JOIN users u ON u.id = t.user_id
+      WHERE f.owner_id = $1 AND f.tweet_created_at < $2::timestamptz
+        AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL AND u.deleted_at IS NULL
+      ORDER BY f.tweet_created_at DESC
+      LIMIT $3`;
+  }
+  return `${select}
+    FROM tweets t
+    JOIN users u ON u.id = t.user_id
+    WHERE (t.user_id IN (SELECT followee_id FROM follows WHERE follower_id = $1) OR t.user_id = $1)
+      AND t.created_at < $2::timestamptz
+      AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL AND u.deleted_at IS NULL
+    ORDER BY t.created_at DESC
+    LIMIT $3`;
+}
+
+export async function fetchFeedRows(mode, userId, cursor, limit) {
+  const { rows } = await query(feedSql(mode), [userId, cursor, limit]);
+  return rows;
+}
+
+const parseCursor = (raw) => {
+  if (!raw) return new Date().toISOString();
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : String(raw);
+};
+
+// GET /api/feed?mode=pull|fanout&cursor=&limit=
 router.get('/', requireAuth, async (req, res) => {
   try {
     const mode = req.query.mode === 'fanout' ? 'fanout' : 'pull';
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+    const cursor = parseCursor(req.query.cursor);
+    if (!cursor) return res.status(400).json({ error: 'Invalid cursor' });
 
-    const limit = Math.min(
-      Math.max(parseInt(req.query.limit, 10) || 20, 1),
-      50
-    );
-
-    const cursor = req.query.cursor || new Date().toISOString();
-
-    const cacheKey = `feed:${mode}:${req.userId}:${cursor}:${limit}`;
-
-    // Try Redis cache first
-    try {
-      const cached = await cacheGetJSON(cacheKey);
-
-      if (cached) {
-        return res.json({
-          ...cached,
-          cached: true,
-        });
+    // Redis cache only for older pages (cursor given). The first page must always be fresh.
+    const cacheKey = req.query.cursor ? `feed:${mode}:${req.userId}:${req.query.cursor}:${limit}` : null;
+    if (cacheKey) {
+      try {
+        const cached = await cacheGetJSON(cacheKey);
+        if (cached) return res.json({ ...cached, cached: true });
+      } catch (redisError) {
+        console.warn('Redis cache read failed:', redisError.message);
       }
-    } catch (redisError) {
-      console.warn('Redis cache read failed:', redisError.message);
     }
 
     const start = process.hrtime.bigint();
+    const rows = await fetchFeedRows(mode, req.userId, cursor, limit);
+    const tookMs = Number(process.hrtime.bigint() - start) / 1e6;
 
-    let rows;
-
-    // --------------------------------------------------
-    // PULL MODEL
-    // --------------------------------------------------
-    if (mode === 'pull') {
-      const result = await query(
-        `
-        SELECT
-          t.id,
-          t.user_id,
-          t.content,
-          t.parent_tweet_id,
-          t.like_count,
-          t.retweet_count,
-          t.reply_count,
-          t.created_at,
-          t.image_urls,
-          t.intent, t.neutrality_score, t.edit_count,
-          EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = $1 AND b.tweet_id = t.id) AS is_bookmarked,
-
-          u.username,
-          u.display_name,
-          u.avatar_url,
-          u.is_verified
-
-        FROM tweets t
-
-        JOIN users u
-          ON u.id = t.user_id
-
-        WHERE
-          (
-            t.user_id IN (
-              SELECT followee_id
-              FROM follows
-              WHERE follower_id = $1
-            )
-            OR t.user_id = $1
-          )
-
-          AND t.created_at < $2
-          AND t.deleted_at IS NULL
-          AND t.is_reply = false
-          AND u.deleted_at IS NULL
-
-        ORDER BY t.created_at DESC
-
-        LIMIT $3
-        `,
-        [req.userId, cursor, limit]
-      );
-
-      rows = result.rows;
-    }
-
-    // --------------------------------------------------
-    // FAN-OUT MODEL
-    // --------------------------------------------------
-    else {
-      const result = await query(
-        `
-        SELECT
-          t.id,
-          t.user_id,
-          t.content,
-          t.parent_tweet_id,
-          t.like_count,
-          t.retweet_count,
-          t.reply_count,
-          t.created_at,
-          t.image_urls,
-          t.intent, t.neutrality_score, t.edit_count,
-          EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = $1 AND b.tweet_id = t.id) AS is_bookmarked,
-
-          u.username,
-          u.display_name,
-          u.avatar_url,
-          u.is_verified
-
-        FROM feed_entries f
-
-        JOIN tweets t
-          ON t.id = f.tweet_id
-         AND t.created_at = f.tweet_created_at
-
-        JOIN users u
-          ON u.id = t.user_id
-
-        WHERE
-          f.owner_id = $1
-          AND f.tweet_created_at < $2
-          AND t.deleted_at IS NULL
-          AND t.is_reply = false
-          AND u.deleted_at IS NULL
-
-        ORDER BY f.tweet_created_at DESC
-
-        LIMIT $3
-        `,
-        [req.userId, cursor, limit]
-      );
-
-      rows = result.rows;
-    }
-
-    const tookMs =
-      Number(process.hrtime.bigint() - start) / 1e6;
-
-    // --------------------------------------------------
-    // Convert database rows to frontend-friendly objects
-    // --------------------------------------------------
-
-    const tweets = rows.map((tweet) => ({
-      id: tweet.id,
-
-      userId: tweet.user_id,
-
-      content: tweet.content,
-      intent: tweet.intent || 'discussion',
-      ...analyzeLanguage(tweet.content || ''),
-      editCount: tweet.edit_count || 0,
-      isEdited: (tweet.edit_count || 0) > 0,
-
-      parentTweetId: tweet.parent_tweet_id,
-
-      likes: tweet.like_count || 0,
-
-      reposts: tweet.retweet_count || 0,
-
-      comments: tweet.reply_count || 0,
-
-      createdAt: tweet.created_at,
-
-      isLiked: false,
-
-      isReposted: false,
-
-      isBookmarked: Boolean(tweet.is_bookmarked),
-      images: (tweet.image_urls || []).map((url) => url.startsWith('http') ? url : `http://localhost:${process.env.PORT || 5000}${url}`),
-
-      // User information
-      user: {
-        id: tweet.user_id,
-        username: tweet.username,
-        displayName: tweet.display_name,
-        handle: `@${tweet.username}`,
-        avatar: tweet.avatar_url,
-        isVerified: tweet.is_verified,
-      },
-    }));
-
+    const tweets = await attachPolls(rows.map(toApiTweet), req.userId);
     const payload = {
       mode,
       tookMs,
-
-      nextCursor:
-        rows.length > 0
-          ? rows[rows.length - 1].created_at
-          : null,
-
+      nextCursor: rows.length === limit ? rows[rows.length - 1].cursor_ts : null,
       tweets,
     };
 
-    // Cache for 30 seconds.
-    // If Redis is unavailable, the feed still works.
-    try {
-      await cacheSetJSON(cacheKey, payload, 30);
-    } catch (redisError) {
-      console.warn('Redis cache write failed:', redisError.message);
+    if (cacheKey) {
+      try { await cacheSetJSON(cacheKey, payload, 15); } catch (redisError) {
+        console.warn('Redis cache write failed:', redisError.message);
+      }
     }
-
     return res.json(payload);
-
   } catch (error) {
     console.error('Feed error:', error);
-
-    return res.status(500).json({
-      error: 'Failed to load feed',
-      details: error.message,
-    });
+    return res.status(500).json({ error: 'Failed to load feed', details: error.message });
   }
 });
 
+const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
 
-// --------------------------------------------------
-// FEED BENCHMARK
-// --------------------------------------------------
-
+// GET /api/feed/benchmark?iterations=20[&explain=1]
+// Runs both strategies N times (after one warm-up) and reports avg / median / p95 / min / max.
+// With explain=1 it also returns EXPLAIN (ANALYZE, BUFFERS) text for each query — paste it in the report.
 router.get('/benchmark', requireAuth, async (req, res) => {
   try {
-    const cursor = new Date().toISOString();
+    const iterations = Math.min(Math.max(parseInt(req.query.iterations, 10) || 20, 1), 100);
+    const limit = 20;
+    const cursor = new Date(Date.now() + 1000).toISOString();
+    const results = {};
 
-    const runs = {};
+    for (const mode of ['pull', 'fanout']) {
+      await fetchFeedRows(mode, req.userId, cursor, limit); // warm-up, not measured
+      const times = [];
+      let rowCount = 0;
+      for (let i = 0; i < iterations; i += 1) {
+        const start = process.hrtime.bigint();
+        const rows = await fetchFeedRows(mode, req.userId, cursor, limit);
+        times.push(Number(process.hrtime.bigint() - start) / 1e6);
+        rowCount = rows.length;
+      }
+      const sorted = [...times].sort((a, b) => a - b);
+      const round = (n) => Math.round(n * 1000) / 1000;
+      results[mode] = {
+        avgMs: round(times.reduce((a, b) => a + b, 0) / times.length),
+        medianMs: round(percentile(sorted, 0.5)),
+        p95Ms: round(percentile(sorted, 0.95)),
+        minMs: round(sorted[0]),
+        maxMs: round(sorted[sorted.length - 1]),
+        rows: rowCount,
+      };
+    }
 
-    // Pull
-    let start = process.hrtime.bigint();
-
-    await query(
-      `
-      SELECT t.id
-      FROM tweets t
-
-      WHERE
-        (
-          t.user_id IN (
-            SELECT followee_id
-            FROM follows
-            WHERE follower_id = $1
-          )
-          OR t.user_id = $1
-        )
-
-        AND t.created_at < $2
-        AND t.deleted_at IS NULL
-
-      ORDER BY t.created_at DESC
-
-      LIMIT 20
-      `,
-      [req.userId, cursor]
+    const stats = await query(
+      `SELECT (SELECT count(*) FROM follows WHERE follower_id = $1)::int AS following,
+              (SELECT count(*) FROM feed_entries WHERE owner_id = $1)::int AS feed_entries,
+              (SELECT count(*) FROM tweets WHERE deleted_at IS NULL AND parent_tweet_id IS NULL)::int AS total_posts`,
+      [req.userId]
     );
 
-    runs.pull =
-      Number(process.hrtime.bigint() - start) / 1e6;
+    const body = {
+      iterations,
+      limit,
+      following: stats.rows[0].following,
+      feedEntries: stats.rows[0].feed_entries,
+      totalPosts: stats.rows[0].total_posts,
+      results,
+      tookMs: { pull: results.pull.avgMs, fanout: results.fanout.avgMs }, // kept for the old response shape
+      faster: results.fanout.avgMs < results.pull.avgMs ? 'fanout' : 'pull',
+      note: 'Pull joins at read time. Fan-out reads feed_entries that a trigger filled at write time. '
+          + 'Fan-out trades slower writes and more storage for cheaper reads.',
+    };
 
-
-    // Fan-out
-    start = process.hrtime.bigint();
-
-    await query(
-      `
-      SELECT tweet_id
-      FROM feed_entries
-
-      WHERE
-        owner_id = $1
-        AND tweet_created_at < $2
-
-      ORDER BY tweet_created_at DESC
-
-      LIMIT 20
-      `,
-      [req.userId, cursor]
-    );
-
-    runs.fanout =
-      Number(process.hrtime.bigint() - start) / 1e6;
-
-
-    return res.json({
-      tookMs: runs,
-
-      note:
-        'Pull reads tweets at request time. Fan-out reads precomputed feed entries.'
-    });
-
+    if (req.query.explain === '1') {
+      body.explain = {};
+      for (const mode of ['pull', 'fanout']) {
+        const plan = await query(`EXPLAIN (ANALYZE, BUFFERS) ${feedSql(mode)}`, [req.userId, cursor, limit]);
+        body.explain[mode] = plan.rows.map((r) => r['QUERY PLAN']).join('\n');
+      }
+    }
+    return res.json(body);
   } catch (error) {
     console.error('Feed benchmark error:', error);
-
-    return res.status(500).json({
-      error: 'Benchmark failed',
-      details: error.message,
-    });
+    return res.status(500).json({ error: 'Benchmark failed', details: error.message });
   }
 });
 

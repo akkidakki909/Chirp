@@ -10,6 +10,7 @@ import Bookmarks from './pages/Bookmarks';
 import Profile from './pages/Profile';
 import PostDetail from './pages/PostDetail';
 import AdminPanel from './pages/AdminPanel';
+import Analytics from './pages/Analytics';
 import Login from './pages/Login.jsx';
 import './App.css';
 
@@ -26,10 +27,12 @@ function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Login mode="register" />} />
 
       <Route element={<ProtectedLayout />}>
         <Route path="/" element={<HomeFeed />} />
         <Route path="/admin" element={<AdminPanel />} />
+        <Route path="/analytics" element={<Analytics />} />
         <Route path="/explore" element={<Explore />} />
         <Route path="/notifications" element={<Notifications />} />
         <Route path="/messages" element={<Messages />} />

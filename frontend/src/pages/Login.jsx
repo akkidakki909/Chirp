@@ -1,20 +1,24 @@
-
 import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
-export default function Login() {
-  const { login, isAuthenticated, loading } = useAuth();
+const fieldStyle = { display: 'block', width: '100%', marginTop: 6, padding: 12 };
+
+// One component for both screens: /login and /register
+export default function Login({ mode = 'login' }) {
+  const { login, register, isAuthenticated, loading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const isRegister = mode === 'register';
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [form, setForm] = useState({ username: '', displayName: '', email: '', password: '' });
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   if (loading) return <p style={{ padding: 24 }}>Checking session…</p>;
   if (isAuthenticated) return <Navigate to="/" replace />;
+
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -22,10 +26,19 @@ export default function Login() {
     setSubmitting(true);
 
     try {
-      await login(email.trim(), password);
+      if (isRegister) {
+        await register({
+          username: form.username.trim(),
+          displayName: form.displayName.trim(),
+          email: form.email.trim(),
+          password: form.password,
+        });
+      } else {
+        await login(form.email.trim(), form.password);
+      }
       navigate(location.state?.from || '/', { replace: true });
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed. Please try again.');
+      setError(err.response?.data?.error || (isRegister ? 'Sign up failed. Please try again.' : 'Login failed. Please try again.'));
     } finally {
       setSubmitting(false);
     }
@@ -33,19 +46,42 @@ export default function Login() {
 
   return (
     <main style={{ maxWidth: 420, margin: '64px auto', padding: 24 }}>
-      <h1 className="font-heading">Welcome back to Chirp</h1>
-      <p className="text-secondary">Log in to continue.</p>
+      <h1 className="font-heading">{isRegister ? 'Join Chirp' : 'Welcome back to Chirp'}</h1>
+      <p className="text-secondary">{isRegister ? 'Create your account.' : 'Log in to continue.'}</p>
 
       <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 16, marginTop: 24 }}>
+        {isRegister && (
+          <>
+            <label>
+              Username
+              <input
+                value={form.username}
+                onChange={set('username')}
+                autoComplete="username"
+                required
+                minLength={3}
+                maxLength={20}
+                pattern="[A-Za-z0-9_]{3,20}"
+                title="3-20 characters: letters, numbers or underscore"
+                style={fieldStyle}
+              />
+            </label>
+            <label>
+              Display name
+              <input value={form.displayName} onChange={set('displayName')} required maxLength={50} style={fieldStyle} />
+            </label>
+          </>
+        )}
+
         <label>
           Email
           <input
             type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            autoComplete="username"
+            value={form.email}
+            onChange={set('email')}
+            autoComplete={isRegister ? 'email' : 'username'}
             required
-            style={{ display: 'block', width: '100%', marginTop: 6, padding: 12 }}
+            style={fieldStyle}
           />
         </label>
 
@@ -53,23 +89,27 @@ export default function Login() {
           Password
           <input
             type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
+            value={form.password}
+            onChange={set('password')}
+            autoComplete={isRegister ? 'new-password' : 'current-password'}
             required
-            style={{ display: 'block', width: '100%', marginTop: 6, padding: 12 }}
+            minLength={isRegister ? 8 : undefined}
+            style={fieldStyle}
           />
+          {isRegister && <span className="text-xs text-tertiary">At least 8 characters.</span>}
         </label>
 
         {error && <p role="alert" className="text-danger">{error}</p>}
 
         <button className="btn btn-primary btn-full" type="submit" disabled={submitting}>
-          {submitting ? 'Logging in…' : 'Log in'}
+          {submitting ? (isRegister ? 'Creating account…' : 'Logging in…') : (isRegister ? 'Sign up' : 'Log in')}
         </button>
       </form>
 
       <p className="text-secondary text-sm" style={{ marginTop: 20 }}>
-        New to Chirp? <Link to="/">Continue to home</Link>
+        {isRegister
+          ? <>Already have an account? <Link to="/login">Log in</Link></>
+          : <>New to Chirp? <Link to="/register">Create an account</Link></>}
       </p>
     </main>
   );

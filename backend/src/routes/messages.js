@@ -1,12 +1,16 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
+import { emitToUser } from '../realtime.js';
 const router = Router();
 router.use(requireAuth);
 router.get('/conversations', async (req,res) => {
  try {
   // Seed a few clearly demo-only starter conversations from existing accounts once per user.
-  const hasMessages = await query('SELECT 1 FROM direct_messages WHERE sender_id=$1 OR recipient_id=$1 LIMIT 1', [req.userId]);
+  // Demo chats pretend real users messaged you, so they are OFF unless SEED_DEMO_MESSAGES=true is set in backend/.env.
+  const hasMessages = process.env.SEED_DEMO_MESSAGES === 'true'
+    ? await query('SELECT 1 FROM direct_messages WHERE sender_id=$1 OR recipient_id=$1 LIMIT 1', [req.userId])
+    : { rows: [1] };
   if (!hasMessages.rows.length) {
    const people = await query('SELECT id,username,display_name FROM users WHERE id<>$1 AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 4', [req.userId]);
    const samples = [
@@ -42,7 +46,7 @@ router.post('/with/:userId', async (req,res) => {
  try {
   const content=String(req.body.content||'').trim(); if(!content) return res.status(400).json({error:'Message cannot be empty'}); if(content.length>4000) return res.status(400).json({error:'Message is too long'}); if(req.params.userId===req.userId) return res.status(400).json({error:'Cannot message yourself'});
   const u=await query('SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL',[req.params.userId]); if(!u.rows[0]) return res.status(404).json({error:'User not found'});
-  const {rows}=await query('INSERT INTO direct_messages(sender_id,recipient_id,content) VALUES($1,$2,$3) RETURNING id,sender_id,recipient_id,content,created_at',[req.userId,req.params.userId,content]); res.status(201).json({message:rows[0]});
+  const {rows}=await query('INSERT INTO direct_messages(sender_id,recipient_id,content) VALUES($1,$2,$3) RETURNING id,sender_id,recipient_id,content,created_at',[req.userId,req.params.userId,content]); emitToUser(req.params.userId,'message',{message:rows[0]}); res.status(201).json({message:rows[0]});
  } catch(e) { console.error('send message:',e); res.status(500).json({error:'Could not send message'}); }
 });
 router.get('/unread-count', async(req,res)=>{try{const {rows}=await query('SELECT count(*)::int AS count FROM direct_messages WHERE recipient_id=$1 AND read_at IS NULL',[req.userId]);res.json({count:rows[0].count});}catch(e){res.status(500).json({error:'Could not count unread messages'});}});

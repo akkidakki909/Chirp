@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
+import { apiClient } from '../../api/client';
 import './PollComponent.css';
 
 export default function PollComponent({ poll }) {
@@ -11,14 +12,23 @@ export default function PollComponent({ poll }) {
   const timeLeft = formatDistanceToNow(new Date(poll.endsAt));
   const isExpired = new Date(poll.endsAt) < new Date();
 
-  const handleVote = (optionId) => {
+  const [error, setError] = useState('');
+
+  // The vote is stored in PostgreSQL: one vote per user per poll is enforced by the table's
+  // primary key and a closed poll is refused by a trigger. The server returns the fresh counts.
+  const handleVote = async (optionId) => {
     if (hasVoted || isExpired) return;
-    setVotedOptionId(optionId);
-    setHasVoted(true);
-    setOptions((prev) =>
-      prev.map((o) => (o.id === optionId ? { ...o, votes: o.votes + 1 } : o))
-    );
-    setTotalVotes((prev) => prev + 1);
+    setError('');
+    try {
+      const { data } = await apiClient.post(`/polls/${poll.id}/vote`, { optionId });
+      setVotedOptionId(data.poll.votedOptionId);
+      setHasVoted(true);
+      setOptions(data.poll.options);
+      setTotalVotes(data.poll.totalVotes);
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not record your vote.');
+      if (err.response?.status === 409) setHasVoted(true);
+    }
   };
 
   const showResults = hasVoted || isExpired;
@@ -49,6 +59,7 @@ export default function PollComponent({ poll }) {
           );
         })}
       </div>
+      {error && <p className="text-danger text-sm">{error}</p>}
       <div className="poll-footer text-sm text-tertiary">
         <span>{totalVotes.toLocaleString()} votes</span>
         <span>·</span>

@@ -1,27 +1,53 @@
 import { FiSearch } from 'react-icons/fi';
-import { trending, users } from '../../data/mockData';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { apiClient } from '../../api/client';
+import FollowButton from '../Social/FollowButton';
 import './RightPanel.css';
 
 export default function RightPanel() {
   const [searchQuery, setSearchQuery] = useState('');
+  const [trending, setTrending] = useState([]);
+  const [suggested, setSuggested] = useState([]);
   const navigate = useNavigate();
 
-  const suggestedUsers = users
-    .filter((user) => !user.isFollowing && user.id !== 1)
-    .slice(0, 3);
+  // Real data: hashtags from PostgreSQL (cached 30 s in Redis) and users the viewer does not follow yet.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const hourly = await apiClient.get('/trending', { params: { period: 'hourly' } });
+        let items = hourly.data.items || [];
+        if (!items.length) {
+          const daily = await apiClient.get('/trending', { params: { period: 'daily' } });
+          items = daily.data.items || [];
+        }
+        if (alive) setTrending(items.slice(0, 5));
+      } catch (error) {
+        console.warn('Trending unavailable:', error.message);
+      }
+      try {
+        const { data } = await apiClient.get('/profiles/suggestions', { params: { limit: 3 } });
+        if (alive) setSuggested(data.users || []);
+      } catch (error) {
+        console.warn('Suggestions unavailable:', error.message);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
 
-  // Profile.jsx expects the username in /profile/:username.
-  // Some mock users only provide a handle such as "@alex".
-  const openProfile = (user) => {
-    const username = user?.username || user?.handle?.replace(/^@/, '');
-    if (username) navigate(`/profile/${encodeURIComponent(username)}`);
-  };
+  const openProfile = (user) => navigate(`/profile/${encodeURIComponent(user.username)}`);
+  const search = (query) => navigate(`/explore?q=${encodeURIComponent(query)}`);
 
   return (
     <aside className="right-panel" id="right-panel">
-      <div className="rp-search-wrapper">
+      <form
+        className="rp-search-wrapper"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (searchQuery.trim()) search(searchQuery.trim());
+        }}
+      >
         <FiSearch className="rp-search-icon" />
         <input
           type="text"
@@ -31,16 +57,21 @@ export default function RightPanel() {
           onChange={(event) => setSearchQuery(event.target.value)}
           id="search-input"
         />
-      </div>
+      </form>
 
       <div className="rp-card">
         <h2 className="rp-card-title font-heading">Trending</h2>
-        {trending.slice(0, 5).map((item) => (
+        {trending.length === 0 && (
+          <p className="text-sm text-tertiary" style={{ padding: '8px 16px' }}>
+            No hashtags yet. Post something with a #hashtag!
+          </p>
+        )}
+        {trending.map((item) => (
           <button
             key={item.id}
             type="button"
             className="rp-trending-item"
-            onClick={() => navigate('/explore')}
+            onClick={() => search(item.tag)}
             style={{ width: '100%', border: 0, textAlign: 'left', cursor: 'pointer', background: 'transparent', font: 'inherit' }}
           >
             <span className="rp-trending-category text-sm text-tertiary">{item.category}</span>
@@ -57,19 +88,20 @@ export default function RightPanel() {
 
       <div className="rp-card">
         <h2 className="rp-card-title font-heading">Who to follow</h2>
-        {suggestedUsers.map((user) => (
+        {suggested.length === 0 && (
+          <p className="text-sm text-tertiary" style={{ padding: '8px 16px' }}>
+            You follow everyone here. Invite a friend to join Chirp!
+          </p>
+        )}
+        {suggested.map((user) => (
           <div key={user.id} className="rp-user-item">
             <button
               type="button"
               onClick={() => openProfile(user)}
-              aria-label={`Open ${user.displayName || user.username || user.handle}'s profile`}
+              aria-label={`Open ${user.displayName}'s profile`}
               style={{ display: 'flex', alignItems: 'center', flexShrink: 0, padding: 0, border: 0, background: 'transparent', cursor: 'pointer' }}
             >
-              <img
-                src={user.avatar}
-                alt={user.displayName || user.username || 'User avatar'}
-                className="avatar avatar-md"
-              />
+              <img src={user.avatar} alt={user.displayName} className="avatar avatar-md" />
             </button>
 
             <div className="rp-user-info">
@@ -79,7 +111,7 @@ export default function RightPanel() {
                 onClick={() => openProfile(user)}
                 style={{ cursor: 'pointer', background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'inherit' }}
               >
-                {user.displayName || user.username || user.handle}
+                {user.displayName}
               </button>
               <button
                 type="button"
@@ -87,13 +119,11 @@ export default function RightPanel() {
                 onClick={() => openProfile(user)}
                 style={{ cursor: 'pointer', background: 'none', border: 0, padding: 0, textAlign: 'left' }}
               >
-                {user.handle || (user.username ? `@${user.username}` : '')}
+                {user.handle}
               </button>
             </div>
 
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => openProfile(user)}>
-              View
-            </button>
+            <FollowButton userId={user.id} />
           </div>
         ))}
         <button type="button" className="rp-show-more" onClick={() => navigate('/explore')}>
