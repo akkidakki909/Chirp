@@ -11,7 +11,9 @@
     "migrate:sync": "node src/scripts/migrate.js",
     "schema-report": "node src/scripts/schemaReport.js",
     "iso-demo": "node src/scripts/isolationDemo.js",
-    "make-admin": "node src/scripts/makeAdmin.js"
+    "make-admin": "node src/scripts/makeAdmin.js",
+    "reanalyze": "node src/scripts/reanalyze.js",
+    "test:sentiment": "node src/tests/sentimentBench.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

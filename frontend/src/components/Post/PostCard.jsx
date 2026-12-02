@@ -9,6 +9,8 @@ import {
 } from 'react-icons/fi';
 import { FaHeart } from 'react-icons/fa';
 import PollComponent from './PollComponent';
+import MoodChip from './MoodChip';
+import './MoodChip.css';
 import EditHistoryModal from './EditHistoryModal';
 import ReportModal from '../Moderation/ReportModal';
 import './PostCard.css';
@@ -221,7 +223,8 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
             <div className="post-edit-buttons"><button type="button" className="btn btn-secondary btn-sm" onClick={() => { setEditing(false); setEditError(''); }}>Cancel</button><button type="button" className="btn btn-primary btn-sm" disabled={savingEdit} onClick={saveEdit}>{savingEdit ? 'Saving…' : 'Save edit'}</button></div>
           </div> : <div className="post-content">
             <p className="post-text">{displayContent}</p>
-            <div className="post-metadata"><span className="post-intent">Intent: {post.intent || 'discussion'}</span><span className="post-neutrality" title="A lightweight word-list estimate of wording, not a fact-check">Language analysis: {post.neutralityScore ?? 50}/100 neutral · {post.sentiment || 'Neutral'} sentiment · {post.opinionStrength ?? 15}/100 opinion strength</span></div>
+            <div className="post-metadata"><span className="post-intent">Intent: {post.intent || 'discussion'}</span></div>
+            <MoodChip analysis={post} />
           </div>}
 
           {/* Images */}

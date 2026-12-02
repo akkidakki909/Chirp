@@ -6,6 +6,7 @@ import { analyzeLanguage, normalizeIntent } from '../utils/language.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
 import { attachPolls, parsePollInput } from '../utils/polls.js';
 import { upload, discardUploads } from '../utils/uploads.js';
+import { analysisColumns } from '../utils/sentimentStore.js';
 import { createTweet, extractTags, saveHashtags, invalidateTrendingCache, authorRow } from '../utils/createTweet.js';
 
 const router = Router();
@@ -142,13 +143,15 @@ router.patch('/:id', requireAuth, async (req, res) => {
       [old.id, old.created_at_raw, req.userId, old.content, text]
     );
 
+    const analysisCols = await analysisColumns(analysis);
+    const sets = analysisCols.map(([name], i) => `${name} = $${i + 3}`).join(', ');
+    const n = analysisCols.length;
     const updated = await client.query(
       `UPDATE tweets
-       SET content = $1, intent = $2, neutrality_score = $3, sentiment = $4, opinion_strength = $5,
-           edit_count = COALESCE(edit_count, 0) + 1
-       WHERE id = $6 AND created_at = $7::timestamptz
+       SET content = $1, intent = $2, ${sets}, edit_count = COALESCE(edit_count, 0) + 1
+       WHERE id = $${n + 3} AND created_at = $${n + 4}::timestamptz
        RETURNING *`,
-      [text, intent, analysis.neutralityScore, analysis.sentiment, analysis.opinionStrength, old.id, old.created_at_raw]
+      [text, intent, ...analysisCols.map(([, value]) => value), old.id, old.created_at_raw]
     );
 
     // hashtags may have changed in the new text: rebuild this tweet's tag links

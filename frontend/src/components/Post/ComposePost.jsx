@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Link } from 'react-router-dom';
+import MoodChip from './MoodChip';
+import './MoodChip.css';
 import apiClient from '../../api/client';
 import { fromLocalInput, minScheduleValue, formatWhen } from '../../utils/format';
 
@@ -49,6 +51,22 @@ export default function ComposePost({
   const [showSchedule, setShowSchedule] = useState(false);
   const [scheduleAt, setScheduleAt] = useState('');
   const [scheduledNote, setScheduledNote] = useState('');
+  // Live mood preview: asks the server (same engine that will store the post) ~0.5 s after typing stops.
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    const text = content.trim();
+    if (text.length < 4) { setPreview(null); return undefined; }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiClient.post('/analyze', { text });
+        if (!cancelled) setPreview(res.data);
+      } catch {
+        if (!cancelled) setPreview(null); // preview is optional; never block posting
+      }
+    }, 500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [content]);
 
   const maxLength = 280;
 
@@ -94,6 +112,7 @@ export default function ComposePost({
       if (scheduling) {
         formData.append('scheduledFor', fromLocalInput(scheduleAt));
         const saved = await apiClient.post('/scheduled', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        setPreview(null);
         setScheduledNote(`Scheduled for ${formatWhen(saved.data.scheduledFor)}.`);
         setContent('');
         setIntent('discussion');
@@ -238,6 +257,13 @@ export default function ComposePost({
             <option value="humor">Humor — joke or satire</option>
           </select>
         </div>
+
+        {preview && (
+          <div className="mood-preview">
+            <span>Mood preview</span>
+            <MoodChip analysis={preview} />
+          </div>
+        )}
 
         {showSchedule && (
           <div className="compose-schedule">

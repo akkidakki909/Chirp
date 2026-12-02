@@ -22,7 +22,7 @@ router.post('/', requireAuth, async (req, res) => {
     target_type,
     target_tweet_id,
     target_user_id,
-    reason,
+    reason: rawReason,
     details = '',
   } = req.body;
 
@@ -30,7 +30,9 @@ router.post('/', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Invalid report target type.' });
   }
 
-  if (typeof reason !== 'string' || !VALID_REASONS.includes(reason)) {
+  // tolerate 'Spam', 'Hate Speech', 'hate-speech' -> 'spam', 'hate_speech'
+  const reason = typeof rawReason === 'string' ? rawReason.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  if (!VALID_REASONS.includes(reason)) {
     return res.status(400).json({ error: 'A valid report reason is required.' });
   }
 

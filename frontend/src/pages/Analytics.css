@@ -41,3 +41,7 @@
   background: var(--bg-secondary); color: var(--text-primary); border-radius: var(--radius-md);
   padding: var(--space-sm); font-size: 11px; overflow-x: auto; white-space: pre;
 }
+
+.mood-bar { display: flex; height: 14px; border-radius: 999px; overflow: hidden; background: var(--bg-secondary); }
+.mood-bar span { display: block; min-width: 2px; }
+.mood-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-md); }

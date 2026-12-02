@@ -1,0 +1,24 @@
+.mood-wrap { margin-top: 8px; }
+.mood-chip {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
+  border-radius: 999px; padding: 3px 10px; border: 1px solid var(--border-color);
+  background: var(--bg-secondary); color: var(--text-secondary); cursor: pointer;
+}
+.mood-chip:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.mood-score { font-variant-numeric: tabular-nums; opacity: .85; }
+.mood-emotion { font-weight: 500; opacity: .8; }
+.mood-pos { color: #1a9a5b; border-color: color-mix(in srgb, #1a9a5b 45%, var(--border-color)); }
+.mood-neg { color: var(--color-danger, #d93a3a); border-color: color-mix(in srgb, var(--color-danger, #d93a3a) 45%, var(--border-color)); }
+.mood-mixed { color: #c98a00; border-color: color-mix(in srgb, #c98a00 45%, var(--border-color)); }
+.mood-details {
+  margin-top: 6px; padding: 8px 10px; font-size: 12px; background: var(--bg-secondary);
+  border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-secondary);
+}
+.mood-cues { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; padding: 0; }
+.mood-cues li { border-radius: 999px; padding: 2px 8px; background: var(--bg-card); border: 1px solid var(--border-color); }
+.mood-cue-pos strong { color: #1a9a5b; }
+.mood-cue-neg strong { color: var(--color-danger, #d93a3a); }
+.mood-meta, .mood-note, .mood-none { margin: 2px 0; }
+.mood-note { color: var(--text-tertiary); }
+.mood-preview { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12px; color: var(--text-tertiary); }
+.mood-preview .mood-wrap { margin-top: 0; }

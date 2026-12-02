@@ -7,6 +7,7 @@ import { analyzeLanguage } from './language.js';
 import { toApiTweet } from './tweetShape.js';
 import { attachPolls, insertPoll } from './polls.js';
 import { notify, notifyFollowersOfPost } from './notify.js';
+import { analysisColumns } from './sentimentStore.js';
 
 export const extractTags = (text) => [...new Set([...text.matchAll(/#(\w+)/g)].map((m) => m[1].toLowerCase().slice(0, 100)))].slice(0, 10);
 export const extractMentions = (text) =>
@@ -58,13 +59,14 @@ export async function createTweet({ userId, text, intent, imageUrls = [], poll =
   try {
     await client.query('BEGIN');
     // The trigger trg_tweets_parent_exists rejects a reply to a missing parent (SQLSTATE 23503).
+    const analysisCols = await analysisColumns(analysis);
+    const columns = ['user_id', 'content', 'parent_tweet_id', 'image_urls', 'intent', ...analysisCols.map(([name]) => name)];
+    const values = [userId, text, parentTweetId || null, imageUrls, intent, ...analysisCols.map(([, value]) => value)];
     const inserted = await client.query(
-      `INSERT INTO tweets
-         (user_id, content, parent_tweet_id, image_urls, intent, neutrality_score, sentiment, opinion_strength)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO tweets (${columns.join(', ')})
+       VALUES (${values.map((_, i) => `$${i + 1}`).join(', ')})
        RETURNING *, created_at::text AS created_at_raw`,
-      [userId, text, parentTweetId || null, imageUrls, intent,
-       analysis.neutralityScore, analysis.sentiment, analysis.opinionStrength]
+      values
     );
     tweet = inserted.rows[0];
     const exact = { id: tweet.id, created_at: tweet.created_at_raw };

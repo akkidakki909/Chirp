@@ -16,7 +16,7 @@ createdb chirp
 cd backend
 cp .env.example .env          # then edit: DATABASE_URL (your real password), JWT_SECRET
 npm install
-npm run migrate:sync          # applies 007 + 008 using the same connection as the app (no psql needed)
+npm run migrate:sync          # applies 007, 008 and 009 using the same connection as the app (no psql needed)
 npm run seed                  # optional demo data (users like aditya_dev@example.com, password `password123`)
 npm run make-admin -- you@example.com     # gives that account the admin role
 npm run dev                   # API on http://localhost:5000 (PORT in .env)
@@ -59,7 +59,7 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
   `publishing` after a crash are released on the next start.
 - **Polls:** `polls`, `poll_options`, `poll_votes`; one vote per user (PK), expiry enforced by a trigger.
 - **Live events:** authenticated socket.io: `notification` (follow, like, repost, reply, mention, post) and `message`.
-- **Language analysis & intent:** each post gets sentiment + opinion strength (`utils/language.js`) and an author-chosen intent.
+- **Language analysis (v2) & intent:** `utils/sentiment.js` scores every post from a word lexicon plus grammar rules: negation ("not bad"), intensity (very / SOOO / CAPS / !!!), softeners ("kind of"), contrast ("great idea but awful execution" = Mixed), emoji, sarcasm openers, and Roman-Hindi (Hinglish). It returns sentiment, a -100..+100 score, confidence, dominant emotion, language and the *cues* (the words that decided it), shown on every post as a clickable mood chip and as a live preview while typing. `utils/language.js` keeps the old `analyzeLanguage()` shape, so nothing that used it changed.
 - **Moderation:** reports, admin panel (`/admin`), soft-delete, disabled accounts lose access immediately.
 
 ## 3. API reference (all under `/api`)
@@ -75,6 +75,7 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
 | Discovery | `GET /search?q=`, `GET /trending` |
 | Bookmarks | `GET /bookmarks`, `POST/DELETE /bookmarks/:tweetId` |
 | Messages / Notifications | `GET /messages/conversations`, `GET/POST /messages/with/:userId`, `GET /notifications`, `PATCH /notifications/read-all` |
+| Mood | `POST /analyze {text}` (live preview, nothing stored), `GET /analytics/sentiment/overview`, `/trend?days=`, `/hashtags`, `/authors` |
 | Analytics | `GET /analytics/overview`, `/top-tweets`, `/leaderboard`, `/my-rankings`, `POST /analytics/refresh` (materialized view) |
 | Reports / Admin | `POST /reports`, `/admin/*` (admin or moderator role) |
 | System | `GET /health` |
@@ -90,10 +91,12 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
 ### Useful scripts (`backend/`)
 | Command | What it does |
 |---|---|
-| `npm run migrate:sync [-- file.sql]` | applies 007 and 008 (or one named file) with the app's own connection settings |
+| `npm run migrate:sync [-- file.sql]` | applies 007, 008 and 009 (or one named file) with the app's own connection settings |
 | `npm run schema-report` | writes `schema_report.json` (structure only, no passwords or row data) |
 | `npm run iso-demo` | isolation-level demo: lost update, SERIALIZABLE retry, `FOR UPDATE`, atomic UPDATE |
 | `npm run make-admin -- email [role]` | set role admin / moderator / user |
+| `npm run reanalyze [-- --all]` | re-scores existing posts with the current sentiment engine and stores the result (batched, repeatable) |
+| `npm run test:sentiment` | accuracy of the sentiment engine on 157 hand-labelled sentences (see the log below for honest numbers) |
 | `npm run refresh-views` | refresh the materialized view |
 
 ## 5. Troubleshooting
@@ -249,3 +252,27 @@ You can drop the `*_legacy` tables later if you do not need them.
 The report dialog sent the reason as a number (`1`..`7`) but the API only accepts text. `reportReasons` in `frontend/src/utils/format.js` now uses
 text ids (`spam`, `harassment`, `hate_speech`, `misinformation`, `violence`, `nsfw`, `other`); `routes/reports.js` accepts exactly that list;
 the admin panel shows the reason with spaces. Tested: numeric reason -> 400, valid reasons -> report saved, unknown reason -> 400.
+
+### 2026-12-02 — New feature: sentiment analysis v2
+- **Engine:** new `utils/sentiment.js` + `utils/sentimentLexicon.js` (about 330 English and 55 Hinglish words, 60 emoji, negators, intensifiers, sarcasm openers).
+  `utils/language.js` still exports `analyzeLanguage()` / `normalizeIntent()` with the same three fields, plus new ones:
+  `sentimentScore`, `confidence`, `emotion`, `language`, `sarcasmLikely`, `cues`. Old code and old UI keep working.
+- **Accuracy, measured honestly** (`npm run test:sentiment`, labels Positive / Negative / Neutral / Mixed):
+
+  | Test set | Old engine | New engine |
+  |---|---|---|
+  | Set 1 (70 sentences; the word lists were written while looking at these, so this number is flattering) | 34/70 (49%) | 69/70 |
+  | Set 2 (47 sentences written after tuning, first run) | 13/47 (28%) | 35/47 (74%) |
+  | Set 3 (40 blind sentences, first run) | 13/40 (33%) | 26/40 (65%) |
+
+  After sets 2 and 3 exposed missing words/rules, those were added (suffix stripping, hedging, "can't believe", more vocabulary), so sets 2 and 3 now pass
+  (36/40 on set 3) but are no longer unseen. A realistic expectation on new text is roughly **65-75%**, against about 30% before.
+  The limit is vocabulary: this is a lexicon, not a trained model, and sarcasm, slang and long sentences will still fool it.
+- **Database:** `009_sentiment_v2.sql` (additive, idempotent): `tweets.sentiment_score`, `sentiment_confidence`, `emotion`, `text_language`, `analysis_version`
+  (1 = old engine, 2 = new), two NOT VALID CHECKs, and a partial index for mood queries. `utils/sentimentStore.js` writes the new columns only when they exist, so
+  posting and editing keep working before the migration is applied. `npm run reanalyze` upgrades old posts (keyset batches, one UPDATE per 500 rows, matched on `(id, created_at)`).
+- **Mood analytics (SQL):** `/analytics/sentiment/*` use GROUP BY with FILTER, a 3-day moving average (`AVG() OVER (... ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)`),
+  `RANK()` over per-hashtag and per-author averages, joined on `(tweet_id, created_at)` so partitions prune.
+- **UI:** mood chip on every post (click: the words and why), live "Mood preview" in the composer, new "Mood of Chirp" section on Analytics.
+- **Also:** report reasons are now case/space tolerant (`Spam`, `Hate Speech`).
+- **Tests:** 78/78 API, 22/22 + 9/9 + 6/6 browser checks pass.

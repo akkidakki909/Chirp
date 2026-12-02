@@ -285,3 +285,10 @@ column depends only on it (BCNF). `poll` is a JSONB value stored as one unit (op
 `published_tweet_id` has no foreign key because `tweets` is partitioned (section 8). A scheduled post is deliberately **not** a row in
 `tweets`, so feeds, counters, search and trending cannot see it before it is published.
 
+## 11. Sentiment columns (migration 009)
+`tweets.sentiment`, `sentiment_score`, `sentiment_confidence`, `emotion`, `text_language`, `opinion_strength`, `neutrality_score` are **derived from `content`**
+(`content -> analysis`), so they are redundant by design, exactly like the counters in section 7. They are stored so mood analytics can be answered by SQL
+(`GROUP BY`, window functions, `RANK`) without running the engine over every row. `analysis_version` records which engine produced a row, so old and
+new rows can coexist and be upgraded gradually (`npm run reanalyze`). The "cues" (explanation words) are **not** stored: they are recomputed from the text
+when a post is displayed, so they can never disagree with `content` after an edit.
+

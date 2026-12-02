@@ -25,6 +25,109 @@ function Section({ title, hint, children, error }) {
   );
 }
 
+
+const MOOD_COLORS = { Positive: '#1a9a5b', Negative: '#d93a3a', Mixed: '#c98a00', Neutral: '#8a94a6' };
+const signedNum = (n) => (n > 0 ? `+${n}` : String(n));
+
+// Mood analytics: every number comes from SQL over the tweets table (GROUP BY, FILTER, window functions, RANK).
+function MoodSection() {
+  const [state, setState] = useState({ loading: true, error: '', overview: null, trend: null, tags: null, authors: null });
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const [o, t, h, a] = await Promise.all([
+          apiClient.get('/analytics/sentiment/overview'),
+          apiClient.get('/analytics/sentiment/trend', { params: { days: 14 } }),
+          apiClient.get('/analytics/sentiment/hashtags'),
+          apiClient.get('/analytics/sentiment/authors'),
+        ]);
+        if (alive) setState({ loading: false, error: '', overview: o.data, trend: t.data.days, tags: h.data.hashtags, authors: a.data.authors });
+      } catch (err) {
+        if (alive) setState((prev) => ({ ...prev, loading: false, error: err.response?.data?.error || 'Could not load mood analytics.' }));
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  const { loading, error, overview, trend, tags, authors } = state;
+  if (loading) return <Section title="Mood of Chirp"><p className="text-secondary">Loading…</p></Section>;
+  if (error) return <Section title="Mood of Chirp" error={error} />;
+
+  const total = Math.max(1, overview.total);
+  const width = 560; const height = 120;
+  const pts = trend || [];
+  const x = (i) => (pts.length <= 1 ? width / 2 : 20 + (i * (width - 40)) / (pts.length - 1));
+  const y = (v) => 10 + ((100 - v) / 200) * (height - 20); // -100..+100 -> bottom..top
+  const line = (key) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join(' ');
+
+  return (
+    <Section
+      title="Mood of Chirp"
+      hint={`Sentiment of the last ${overview.days} days. Scores run from -100 (very negative) to +100 (very positive).`}
+    >
+      <div className="an-tiles">
+        <div className="an-tile"><span className="an-tile-value">{signedNum(overview.overallScore)}</span><span className="an-tile-label text-sm text-tertiary">Overall mood</span></div>
+        <div className="an-tile"><span className="an-tile-value">{overview.total}</span><span className="an-tile-label text-sm text-tertiary">Posts analysed</span></div>
+        <div className="an-tile"><span className="an-tile-value">{overview.mine ? signedNum(overview.mine.avg_score ?? 0) : '–'}</span><span className="an-tile-label text-sm text-tertiary">Your mood ({overview.mine?.posts ?? 0} posts)</span></div>
+      </div>
+
+      <h3 className="an-sub">How posts split</h3>
+      <div className="mood-bar" role="img" aria-label="Share of positive, negative, neutral and mixed posts">
+        {overview.distribution.map((d) => (
+          <span key={d.sentiment} style={{ width: `${(d.posts / total) * 100}%`, background: MOOD_COLORS[d.sentiment] }}
+            title={`${d.sentiment}: ${d.posts} posts, average ${signedNum(d.avg_score)}`} />
+        ))}
+      </div>
+      <p className="an-hint text-xs text-tertiary">
+        {overview.distribution.map((d) => `${d.sentiment} ${Math.round((d.posts / total) * 100)}%`).join(' · ')}
+        {overview.emotions.length > 0 && <> &nbsp;|&nbsp; Emotions: {overview.emotions.map((e) => `${e.emotion} ${e.posts}`).join(', ')}</>}
+        {overview.languages.some((l) => l.language !== 'en') && <> &nbsp;|&nbsp; Hinglish detected in {overview.languages.filter((l) => l.language !== 'en').reduce((n, l) => n + l.posts, 0)} posts</>}
+      </p>
+
+      <h3 className="an-sub">Mood per day (line = 3-day moving average, SQL window function)</h3>
+      {pts.length === 0 ? <p className="text-sm text-tertiary">No analysed posts in this period yet. Run <code>npm run reanalyze</code> for older posts.</p> : (
+        <svg viewBox={`0 0 ${width} ${height + 22}`} className="an-chart" role="img" aria-label="Average mood per day">
+          <line x1="20" x2={width - 20} y1={y(0)} y2={y(0)} stroke="var(--border-color)" strokeDasharray="4 4" />
+          <path d={line('avg_score')} fill="none" stroke="var(--text-tertiary)" strokeWidth="1.5" strokeDasharray="2 3" />
+          <path d={line('moving_avg_3d')} fill="none" stroke="var(--color-primary)" strokeWidth="2.5" />
+          {pts.map((p, i) => (
+            <g key={p.day}>
+              <circle cx={x(i)} cy={y(p.moving_avg_3d)} r="3.5" fill="var(--color-primary)"><title>{`${p.day}: average ${signedNum(p.avg_score)}, ${p.posts} posts`}</title></circle>
+              <text x={x(i)} y={height + 16} textAnchor="middle" fontSize="10" fill="var(--text-tertiary)">{p.day.slice(5)}</text>
+            </g>
+          ))}
+        </svg>
+      )}
+
+      <div className="mood-two">
+        <div>
+          <h3 className="an-sub">Hashtag moods</h3>
+          {tags.length === 0 ? <p className="text-sm text-tertiary">No hashtags yet.</p> : (
+            <table className="an-table"><thead><tr><th>Tag</th><th>Posts</th><th>Mood</th></tr></thead><tbody>
+              {tags.slice(0, 8).map((t) => (
+                <tr key={t.tag}><td>#{t.tag}</td><td>{t.posts}</td>
+                  <td style={{ color: t.avg_score > 15 ? MOOD_COLORS.Positive : t.avg_score < -15 ? MOOD_COLORS.Negative : 'inherit' }}>{signedNum(t.avg_score)}</td></tr>
+              ))}
+            </tbody></table>
+          )}
+        </div>
+        <div>
+          <h3 className="an-sub">Happiest authors</h3>
+          {authors.length === 0 ? <p className="text-sm text-tertiary">Needs authors with 2+ posts.</p> : (
+            <table className="an-table"><thead><tr><th>#</th><th>Author</th><th>Posts</th><th>Mood</th></tr></thead><tbody>
+              {authors.slice(0, 6).map((a) => (
+                <tr key={a.username}><td>{a.mood_rank}</td><td>@{a.username}</td><td>{a.posts}</td><td>{signedNum(a.avg_score)}</td></tr>
+              ))}
+            </tbody></table>
+          )}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
 function ActivityChart({ rows }) {
   const max = Math.max(1, ...rows.map((r) => r.posts));
   const width = 560;
@@ -117,6 +220,8 @@ export default function Analytics() {
     <div className="feed-container page-enter" id="analytics-page">
       <div className="page-header"><h1>Analytics</h1></div>
       {loading && <p className="text-secondary" style={{ padding: 16 }}>Loading analytics…</p>}
+
+      <MoodSection />
 
       <Section title="Database at a glance" error={errors.overview}>
         {data.overview && (
