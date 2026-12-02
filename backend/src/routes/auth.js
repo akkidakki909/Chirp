@@ -2,6 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../db/pool.js';
+import { rateLimit } from '../db/redis.js';
 
 import { requireAuth } from '../middleware/auth.js';
 
@@ -80,7 +81,7 @@ router.post('/login', async (req, res) => {
   try {
     const { rows } = await query('SELECT * FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL', [email]);
     const user = rows[0];
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+    if (!user || user.role === 'guest' || !(await bcrypt.compare(password, user.password_hash))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
     const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
@@ -88,6 +89,23 @@ router.post('/login', async (req, res) => {
   } catch (error) {
     console.error('Login failed:', error.message);
     res.status(500).json({ error: 'Login failed. Please try again.' });
+  }
+});
+
+// Guest login: a shared READ-ONLY account (role 'guest', created by migration 010). No password involved.
+// The write block lives in middleware/auth.js, so it holds no matter what the UI does.
+router.post('/guest', async (req, res) => {
+  try {
+    const ip = req.ip || 'unknown';
+    const allowed = await rateLimit(`guest:${ip}`, 30, 600).catch(() => true);
+    if (allowed === false) return res.status(429).json({ error: 'Too many guest sessions from this address. Try again in a few minutes.' });
+    const { rows } = await query("SELECT * FROM users WHERE username = 'guest' AND role = 'guest' AND deleted_at IS NULL");
+    if (!rows.length) return res.status(503).json({ error: 'Guest mode is not set up yet. Run: npm run migrate:sync' });
+    const token = jwt.sign({ sub: rows[0].id }, process.env.JWT_SECRET, { expiresIn: '12h' });
+    res.json({ token, user: toPublicUser(rows[0]) });
+  } catch (error) {
+    console.error('Guest login failed:', error.message);
+    res.status(500).json({ error: 'Could not start a guest session.' });
   }
 });
 

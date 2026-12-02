@@ -9,6 +9,8 @@ import {
   FiUserPlus,
   FiAtSign,
   FiFeather,
+  FiSmile,
+  FiUsers,
 } from 'react-icons/fi';
 import { apiClient } from '../api/client';
 import { useSocketEvent } from '../context/SocketContext';
@@ -21,6 +23,9 @@ const icons = {
   follow: FiUserPlus,
   mention: FiAtSign,
   post: FiFeather,
+  reaction: FiSmile,
+  coauthor_invite: FiUsers,
+  coauthor_accept: FiUsers,
 };
 
 const labels = {
@@ -30,6 +35,9 @@ const labels = {
   follow: 'followed you',
   mention: 'mentioned you',
   post: 'published a post',
+  reaction: 'reacted to your post',
+  coauthor_invite: 'invited you to co-author a post',
+  coauthor_accept: 'accepted your co-author invite',
 };
 
 export default function Notifications() {
@@ -126,7 +134,9 @@ export default function Notifications() {
                 onClick={async () => {
                   await markRead(n);
 
-                  if (n.tweet_id) {
+                  if (n.type === 'coauthor_invite') {
+                    navigate('/collaborations');
+                  } else if (n.tweet_id) {
                     navigate(`/post/${n.tweet_id}`);
                   } else if (n.username) {
                     navigate(`/profile/${encodeURIComponent(n.username)}`);

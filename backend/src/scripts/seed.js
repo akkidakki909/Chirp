@@ -47,9 +47,14 @@ async function seed() {
 
   // a handful of tweets per user
   for (const uid of userIds) {
+    // Posts are spaced 1 minute apart (newest = now). Inserting them all in the same second would look like a bot
+    // to the burst rule (migration 011: more than 10 posts in 5 minutes) and flag the demo accounts.
+    let minutesAgo = SAMPLE_TWEETS.length;
     for (const content of SAMPLE_TWEETS) {
+      minutesAgo -= 1;
       const { rows: [tweet] } = await query(
-        `INSERT INTO tweets (user_id, content) VALUES ($1,$2) RETURNING id, created_at::text AS created_at`, [uid, content]
+        `INSERT INTO tweets (user_id, content, created_at) VALUES ($1,$2, now() - make_interval(mins => $3::int))
+         RETURNING id, created_at::text AS created_at`, [uid, content, minutesAgo]
       );
       // link hashtags exactly like the POST /api/tweets route does, so trending/search have data
       for (const [, tag] of content.matchAll(/#(\w+)/g)) {

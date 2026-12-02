@@ -3,7 +3,7 @@ import { query } from '../db/pool.js';
 import { optionalAuth } from '../middleware/auth.js';
 import { getTrending } from '../db/redis.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
-import { attachPolls } from '../utils/polls.js';
+import { attachExtras } from '../utils/tweetExtras.js';
 
 const router = Router();
 
@@ -47,7 +47,7 @@ router.get('/', optionalAuth, async (req, res) => {
         [tsquery, viewer]
       ));
     }
-    const tweets = await attachPolls(tweetRows.map(toApiTweet), viewer);
+    const tweets = await attachExtras(tweetRows.map(toApiTweet), viewer);
 
     let users = [];
     if (!isHashtag) {
@@ -56,7 +56,7 @@ router.get('/', optionalAuth, async (req, res) => {
       const found = await query(
         `SELECT id, username, display_name, bio, avatar_url, is_verified, followers_count
          FROM users
-         WHERE deleted_at IS NULL AND (username ILIKE $1 OR display_name ILIKE $1)
+         WHERE deleted_at IS NULL AND username <> 'guest' AND (username ILIKE $1 OR display_name ILIKE $1)
          ORDER BY (username ILIKE $2) DESC, followers_count DESC
          LIMIT 8`,
         [like, prefix]

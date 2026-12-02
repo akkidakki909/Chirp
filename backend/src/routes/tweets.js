@@ -4,7 +4,8 @@ import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { checkIdempotency } from '../db/redis.js';
 import { analyzeLanguage, normalizeIntent } from '../utils/language.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
-import { attachPolls, parsePollInput } from '../utils/polls.js';
+import { parsePollInput } from '../utils/polls.js';
+import { attachExtras } from '../utils/tweetExtras.js';
 import { upload, discardUploads } from '../utils/uploads.js';
 import { analysisColumns } from '../utils/sentimentStore.js';
 import { createTweet, extractTags, saveHashtags, invalidateTrendingCache, authorRow } from '../utils/createTweet.js';
@@ -101,7 +102,7 @@ router.get('/:id/thread', optionalAuth, async (req, res) => {
     );
     if (!rows.length) return res.status(404).json({ error: 'Post not found.' });
     const tweets = rows.map((row) => ({ ...toApiTweet(row), depth: row.depth }));
-    await attachPolls(tweets, viewer);
+    await attachExtras(tweets, viewer);
     return res.json(tweets);
   } catch (error) {
     if (error.code === '22P02') return res.status(400).json({ error: 'Invalid post id.' });

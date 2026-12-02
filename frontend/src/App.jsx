@@ -12,6 +12,7 @@ import PostDetail from './pages/PostDetail';
 import AdminPanel from './pages/AdminPanel';
 import Analytics from './pages/Analytics';
 import Scheduled from './pages/Scheduled';
+import Collaborations from './pages/Collaborations';
 import Login from './pages/Login.jsx';
 import './App.css';
 
@@ -35,6 +36,7 @@ function App() {
         <Route path="/admin" element={<AdminPanel />} />
         <Route path="/analytics" element={<Analytics />} />
         <Route path="/scheduled" element={<Scheduled />} />
+        <Route path="/collaborations" element={<Collaborations />} />
         <Route path="/explore" element={<Explore />} />
         <Route path="/notifications" element={<Notifications />} />
         <Route path="/messages" element={<Messages />} />

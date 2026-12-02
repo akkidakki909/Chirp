@@ -86,6 +86,16 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
+  // Read-only visitor account (role 'guest'); the server blocks every write for it.
+  const loginAsGuest = async () => {
+    const { data } = await apiClient.post('/auth/guest');
+    localStorage.setItem('token', data.token);
+    localStorage.setItem('chirp_user', JSON.stringify(data.user));
+    setUser(data.user);
+    setIsAuthenticated(true);
+    return data.user;
+  };
+
   const register = async ({ username, displayName, email, password }) => {
     const { data } = await apiClient.post('/auth/register', { username, displayName, email, password });
 
@@ -122,6 +132,8 @@ export function AuthProvider({ children }) {
         isAuthenticated,
         loading,
         login,
+        loginAsGuest,
+        isGuest: user?.role === 'guest',
         register,
         logout,
         updateProfile,

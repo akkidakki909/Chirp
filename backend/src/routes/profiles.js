@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
-import { attachPolls } from '../utils/polls.js';
+import { attachExtras } from '../utils/tweetExtras.js';
+import { hasTable } from '../utils/features.js';
 import { followUser } from './follows.js';
 
 const router = Router();
@@ -15,7 +16,7 @@ router.get('/suggestions', requireAuth, async (req, res) => {
     const { rows } = await query(
       `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_url, u.is_verified, u.followers_count
        FROM users u
-       WHERE u.id <> $1 AND u.deleted_at IS NULL
+       WHERE u.id <> $1 AND u.deleted_at IS NULL AND u.username <> 'guest'
          AND NOT EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = u.id)
        ORDER BY u.followers_count DESC, u.created_at DESC
        LIMIT $2`,
@@ -51,11 +52,13 @@ router.get('/:username', optionalAuth, async (req, res) => {
     const posts = await query(
       `SELECT ${TWEET_COLUMNS}, ${viewerFlags('$2')}
        FROM tweets t JOIN users u ON u.id = t.user_id
-       WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL
+       WHERE (t.user_id = $1${(await hasTable('tweet_coauthors')) ? ` OR EXISTS (SELECT 1 FROM tweet_coauthors c WHERE c.tweet_id = t.id
+                  AND c.tweet_created_at = t.created_at AND c.user_id = $1)` : ''})
+         AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL
        ORDER BY t.created_at DESC LIMIT 50`,
       [user.id, viewer]
     );
-    const tweets = await attachPolls(posts.rows.map(toApiTweet), viewer);
+    const tweets = await attachExtras(posts.rows.map(toApiTweet), viewer);
     res.json({ user, posts: tweets });
   } catch (error) {
     console.error('profile:', error.message);

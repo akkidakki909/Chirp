@@ -292,3 +292,17 @@ column depends only on it (BCNF). `poll` is a JSONB value stored as one unit (op
 new rows can coexist and be upgraded gradually (`npm run reanalyze`). The "cues" (explanation words) are **not** stored: they are recomputed from the text
 when a post is displayed, so they can never disagree with `content` after an edit.
 
+## 12. Reactions, co-authors and guest (migration 010)
+- `reactions(tweet_id, tweet_created_at, user_id, emoji, created_at)`, key `(tweet_id, user_id)`: one reaction per user per post, `emoji` depends on the whole key (BCNF).
+  Counts are **not stored**; they come from `GROUP BY emoji`, so there is no redundancy to keep in sync (unlike likes, section 7).
+- `coauthor_invites(id, author_id, invitee_id, content, intent, image_urls, poll, status, ...)`: key `id`, all other columns depend only on it. It is a holding
+  table like `scheduled_tweets` (section 10): the post is not in `tweets` until accepted, so feeds and search cannot see it.
+- `tweet_coauthors(tweet_id, tweet_created_at, user_id)`: key `(tweet_id, tweet_created_at)` (one co-author per post).
+- None of these three tables has a foreign key to `tweets`, because its primary key is `(id, created_at)` and it is partitioned (section 8); the link is enforced
+  by the application inside one transaction. Foreign keys to `users` are real.
+- The guest is an ordinary `users` row with `role = 'guest'`; read-only behaviour is a rule in the API, not a schema difference.
+
+## 13. Bot flags (migration 011)
+`bot_flags(id, user_id, status, post_count, window_start, window_end, reason, created_at, reviewed_by, reviewed_at)`. Key `id`; every other column depends only on it (BCNF).
+`post_count` is a measured fact at flag time (kept, not recomputed, so it stays true after posts are deleted). The partial unique index
+`(user_id) WHERE status = 'open'` enforces "one open flag per user" in the database. No foreign key to `tweets` (partitioned, section 8); `user_id -> users` is a real FK.

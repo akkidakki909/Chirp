@@ -65,10 +65,13 @@ React (Vite) --axios--> Express /api/* --pg--> PostgreSQL (tweets partitioned by
 ## 3. API reference (all under `/api`)
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` |
+| Auth | `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, `POST /auth/guest` (read-only guest session) |
 | Tweets | `POST /tweets` (text, image, intent, poll), `GET /tweets/:id/thread`, `PATCH /tweets/:id` (edit), `GET /tweets/:id/history`, `DELETE /tweets/:id` |
 | Feed | `GET /feed?mode=pull\|fanout&limit&cursor`, `GET /feed/benchmark?runs=N&explain=1` |
 | Engagement | `POST/DELETE /likes/:id`, `POST/DELETE /retweets/:id` |
+| Reactions | `PUT /reactions/:tweetId` (body `{emoji}`, one per user per post), `DELETE /reactions/:tweetId`, `GET /reactions/:tweetId` (counts + who) |
+| Co-authored posts | `POST /coauthors/invites` (same fields as `POST /tweets` + `coAuthor` username), `GET /coauthors/invites?box=received\|sent`, `GET /coauthors/pending-count`, `POST /coauthors/invites/:id/accept`, `POST /coauthors/invites/:id/decline`, `DELETE /coauthors/invites/:id` (withdraw) |
+| Bot flags (staff) | `GET /admin/bot-flags?status=open\|confirmed\|dismissed`, `PATCH /admin/bot-flags/:id` (body `{status}`) |
 | Polls | `POST /polls/:pollId/vote`, `GET /polls/:pollId` |
 | Scheduled posts | `POST /scheduled` (same fields as `POST /tweets` + `scheduledFor` ISO time), `GET /scheduled[?status=history]`, `PATCH /scheduled/:id` (new time), `DELETE /scheduled/:id` (cancel), `POST /scheduled/:id/publish-now` |
 | Social | `POST/DELETE /follows/:userId`, `GET /profiles/:username`, `GET /profiles/suggestions` |
@@ -276,3 +279,39 @@ the admin panel shows the reason with spaces. Tested: numeric reason -> 400, val
 - **UI:** mood chip on every post (click: the words and why), live "Mood preview" in the composer, new "Mood of Chirp" section on Analytics.
 - **Also:** report reasons are now case/space tolerant (`Spam`, `Hate Speech`).
 - **Tests:** 78/78 API, 22/22 + 9/9 + 6/6 browser checks pass.
+
+### 2026-12-02 — New features: co-authored posts, emoji reactions, guest login
+- **Database:** `backend/src/migrations/010_guest_reactions_coauthors.sql` (new, idempotent, non-destructive). Widens the `users.role` check to
+  allow `guest` and inserts one shared guest user whose `password_hash` is `!` (it can never be logged into with a password). New tables
+  `reactions` (one row per user per post, emoji from a fixed set of 6), `coauthor_invites` (the private holding area) and `tweet_coauthors`
+  (links a published post to its co-author). No foreign keys point at the partitioned `tweets` table (same reason as section 8 of `docs/NORMALIZATION.md`).
+- **Guest login:** `POST /auth/guest` (rate limited). `middleware/auth.js` refuses every non-GET request for a guest with `403 GUEST_READ_ONLY`
+  (except the harmless `/analyze` preview) and blocks messages and notifications. This is enforced on the server, so hiding buttons is only cosmetic.
+  Guests are hidden from search and suggestions, and their Home shows the newest public posts because they follow nobody.
+- **Reactions:** `routes/reactions.js`; counts are computed by `GROUP BY` (no stored counters, nothing to drift). Likes are unchanged.
+  `utils/tweetExtras.js` adds `reactions`, `myReaction` and `coAuthor` to every API tweet in a fixed number of queries.
+- **Co-authored posts:** the invite sits in `coauthor_invites` and is **not** in `tweets`, so nobody can see it until the invitee accepts. Accepting
+  is atomic (one claim UPDATE, then `createTweet` with the co-author) and the post then appears on both profiles and in the feeds of both
+  users' followers. Pending invites expire after 7 days (shown as "expired" when read).
+- **Frontend:** "Continue as guest" on the login page, guest banner, restricted sidebar/composer/buttons for guests; `ReactionBar` on every post;
+  people-icon in the composer (invite a co-author; cannot be combined with scheduling); new page `/collaborations` (received / sent, accept,
+  decline, withdraw) with a badge in the sidebar; new notification types (reaction, co-author invite, co-author accepted).
+- **Design decisions:** one shared guest account; one co-author per post; one reaction per user per post; only the author can edit or delete a
+  co-authored post; `posts_count` is not changed for the co-author.
+- **Apply:** back up the DB, extract the zip, `cd backend && npm run migrate:sync` (now runs 007-011), `cd frontend && npm install`, restart both servers.
+- **Tests:** 78/78 API, 16/16 new browser checks (reactions, invite-accept flow, guest read-only), plus 22/22 + 9/9 + 6/6 existing browser checks pass.
+
+### 2026-12-02 — New feature: bot prevention (burst-posting flag)
+- **Rule:** an account that creates **more than 10 posts within 5 minutes** (the 11th post inside any 5-minute window) is flagged. Replies and scheduled
+  or co-authored posts count too, and deleted posts still count so deleting cannot hide a burst.
+- **Database:** `backend/src/migrations/011_bot_detection.sql` (new, idempotent). Table `bot_flags` (status open / confirmed / dismissed, post count, window,
+  reviewer) with a partial unique index, so a user has at most one open flag and later bursts update it. The rule is a trigger on `tweets`
+  (`trg_bot_burst_check`, one index range scan on `idx_tweets_user_created`), so every route to a new post is covered. The limit and window are two tiny
+  functions (`bot_rule_limit()`, `bot_rule_window()`); change the numbers there and re-run the file. The trigger never blocks a post if it fails.
+- **Backend:** `GET /admin/bot-flags` and `PATCH /admin/bot-flags/:id` (staff only, in `routes/admin.js`).
+- **Frontend:** new "Bot flags" tab in Admin (open count in the tab, sample posts, Confirm bot / Dismiss / Re-open) in `pages/BotFlags.jsx`.
+- **Important:** a flag only marks the account for review. It does **not** block posting and the flagged user is not told. Blocking would be easy to add but
+  would also stop real people who post a lot, so a human decides.
+- **Also:** `seed.js` now spaces the demo posts 1 minute apart; inserting them all in one second would have flagged the demo users.
+- **Apply:** `cd backend && npm run migrate:sync` (now 007-011), then restart the backend and rebuild/restart the frontend.
+- **Tests:** 10/10 new checks (10 posts = no flag, 11 = flagged once, slow poster not flagged, bot not blocked, normal user gets 403, admin sees and confirms in the UI); 78/78 API and 16/16 + 22/22 browser checks still pass.

@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
   FiHome, FiSearch, FiBell, FiMail, FiBookmark,
-  FiUser, FiFeather, FiSun, FiMoon, FiMoreHorizontal, FiLogOut, FiBarChart2, FiShield, FiClock
+  FiUser, FiFeather, FiSun, FiMoon, FiMoreHorizontal, FiLogOut, FiBarChart2, FiShield, FiClock, FiUsers
 } from 'react-icons/fi';
 import { useState, useEffect, useCallback } from 'react';
 import { useSocketEvent } from '../../context/SocketContext';
@@ -17,6 +17,7 @@ const navItems = [
   { path: '/messages', icon: FiMail, label: 'Messages' },
   { path: '/bookmarks', icon: FiBookmark, label: 'Bookmarks' },
   { path: '/scheduled', icon: FiClock, label: 'Scheduled' },
+  { path: '/collaborations', icon: FiUsers, label: 'Co-authored' },
   { path: '/analytics', icon: FiBarChart2, label: 'Analytics' },
   { path: '/profile', icon: FiUser, label: 'Profile' },
 ];
@@ -24,22 +25,24 @@ const navItems = [
 const adminItem = { path: '/admin', icon: FiShield, label: 'Admin' };
 
 export default function Sidebar() {
-  const { user, logout } = useAuth();
+  const { user, logout, isGuest } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [showUserMenu, setShowUserMenu] = useState(false);
-  const [counts, setCounts] = useState({ notifications: 0, messages: 0 });
+  const [counts, setCounts] = useState({ notifications: 0, messages: 0, invites: 0 });
   const loadCounts = useCallback(async () => {
+    if (isGuest) return; // guests have no private areas to count
     try {
-      const [n, m] = await Promise.all([
+      const [n, m, c] = await Promise.all([
         apiClient.get('/notifications/unread-count'),
         apiClient.get('/messages/unread-count'),
+        apiClient.get('/coauthors/pending-count').catch(() => ({ data: { count: 0 } })),
       ]);
-      setCounts({ notifications: n.data.count || 0, messages: m.data.count || 0 });
+      setCounts({ notifications: n.data.count || 0, messages: m.data.count || 0, invites: c.data.count || 0 });
     } catch (e) {
       console.warn('Could not refresh sidebar counts', e.message);
     }
-  }, []);
+  }, [isGuest]);
 
   // Sockets give instant updates; the slow poll + focus refresh is only a safety net.
   useEffect(() => {
@@ -50,14 +53,18 @@ export default function Sidebar() {
   }, [loadCounts]);
   useSocketEvent('notification', loadCounts);
   useSocketEvent('message', loadCounts);
+  useSocketEvent('coauthor', loadCounts);
 
   const isStaff = user?.role === 'admin' || user?.role === 'moderator';
-  const items = isStaff ? [...navItems, adminItem] : navItems;
+  // Guests only get the read-only pages
+  const GUEST_PATHS = ['/', '/explore', '/analytics', '/profile'];
+  const memberItems = isStaff ? [...navItems, adminItem] : navItems;
+  const items = isGuest ? navItems.filter((i) => GUEST_PATHS.includes(i.path) && i.path !== '/profile') : memberItems;
 
   const handleLogout = () => {
     setShowUserMenu(false);
     logout();
-    navigate('/login', { replace: true });
+    navigate(isGuest ? '/register' : '/login', { replace: true });
   };
 
   return (
@@ -80,7 +87,7 @@ export default function Sidebar() {
             >
               <span className="nav-icon-wrapper">
                 <item.icon className="nav-icon" />
-                {((item.label === 'Notifications' && counts.notifications) || (item.label === 'Messages' && counts.messages)) > 0 && <span className="nav-badge">{item.label === 'Notifications' ? counts.notifications : counts.messages}</span>}
+                {((item.label === 'Notifications' && counts.notifications) || (item.label === 'Messages' && counts.messages) || (item.label === 'Co-authored' && counts.invites)) > 0 && <span className="nav-badge">{item.label === 'Notifications' ? counts.notifications : item.label === 'Messages' ? counts.messages : counts.invites}</span>}
               </span>
               <span className="nav-label">{item.label}</span>
             </NavLink>
@@ -96,9 +103,9 @@ export default function Sidebar() {
         </nav>
 
         {/* Post Button */}
-        <button className="compose-btn btn btn-primary btn-lg btn-full" onClick={() => navigate('/')} id="compose-btn">
+        <button className="compose-btn btn btn-primary btn-lg btn-full" onClick={() => (isGuest ? handleLogout() : navigate('/'))} id="compose-btn">
           <FiFeather className="compose-icon-mobile" />
-          <span className="compose-text">Post</span>
+          <span className="compose-text">{isGuest ? 'Sign up' : 'Post'}</span>
         </button>
 
         {/* User Card */}

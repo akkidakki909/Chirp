@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
-import { attachPolls } from '../utils/polls.js';
+import { attachExtras } from '../utils/tweetExtras.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -19,7 +19,7 @@ router.get('/', async (req, res) => {
        ORDER BY b.created_at DESC`,
       [req.userId]
     );
-    const tweets = await attachPolls(rows.map(toApiTweet), req.userId);
+    const tweets = await attachExtras(rows.map(toApiTweet), req.userId);
     res.json({ bookmarks: tweets });
   } catch (error) {
     console.error('Load bookmarks error:', error);

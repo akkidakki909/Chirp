@@ -26,6 +26,8 @@ import reportRoutes from './routes/reports.js';
 import pollRoutes from './routes/polls.js';
 import scheduledRoutes from './routes/scheduled.js';
 import languageRoutes from './routes/language.js';
+import reactionRoutes from './routes/reactions.js';
+import coauthorRoutes from './routes/coauthors.js';
 import { startScheduler } from './utils/scheduler.js';
 
 dotenv.config();
@@ -66,6 +68,8 @@ app.use('/api/trending', trendingRoutes);
 app.use('/api/polls', pollRoutes);
 app.use('/api/scheduled', scheduledRoutes);
 app.use('/api/analyze', languageRoutes);
+app.use('/api/reactions', reactionRoutes);
+app.use('/api/coauthors', coauthorRoutes);
 
 app.use((err, _req, res, _next) => {
   console.error(err);

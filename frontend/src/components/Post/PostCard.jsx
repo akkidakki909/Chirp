@@ -10,6 +10,8 @@ import {
 import { FaHeart } from 'react-icons/fa';
 import PollComponent from './PollComponent';
 import MoodChip from './MoodChip';
+import ReactionBar from './ReactionBar';
+import './ReactionBar.css';
 import './MoodChip.css';
 import EditHistoryModal from './EditHistoryModal';
 import ReportModal from '../Moderation/ReportModal';
@@ -19,7 +21,9 @@ import { mediaUrl } from '../../utils/media';
 
 export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete }) {
   const user = post.user;
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isGuest } = useAuth();
+  const [guestHint, setGuestHint] = useState(false);
+  const blockGuest = (e) => { e?.stopPropagation?.(); setGuestHint(true); };
   const navigate = useNavigate();
   const [liked, setLiked] = useState(post.isLiked);
   const [likesCount, setLikesCount] = useState(
@@ -77,6 +81,7 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
   // by database triggers). The UI updates instantly and rolls back if the server refuses.
   const handleLike = async (e) => {
     e.stopPropagation();
+    if (isGuest) return blockGuest();
     const next = !liked;
     setLiked(next);
     setLikesCount((prev) => Math.max(prev + (next ? 1 : -1), 0));
@@ -99,6 +104,7 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
 
   const handleRepost = async (e) => {
     e.stopPropagation();
+    if (isGuest) return blockGuest();
     const next = !reposted;
     setReposted(next);
     setRepostsCount((prev) => Math.max(prev + (next ? 1 : -1), 0));
@@ -153,6 +159,7 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
 
   const handleBookmark = async (e) => {
     e.stopPropagation();
+    if (isGuest) return blockGuest();
     const next = !bookmarked;
     setBookmarked(next);
     try {
@@ -204,7 +211,7 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
             </button>
             {showMenu && (
               <div className="post-menu animate-slide-down" onClick={(e) => e.stopPropagation()}>
-                <button className="post-menu-item" onClick={() => { setShowReport(true); setShowMenu(false); }}>
+                <button className="post-menu-item" onClick={() => { setShowMenu(false); if (isGuest) setGuestHint(true); else setShowReport(true); }}>
                   <FiFlag size={16} /> Report post
                 </button>
                 {isOwner && <button className="post-menu-item" onClick={() => { setEditContent(displayContent); setEditIntent(post.intent || 'discussion'); setEditing(true); setShowMenu(false); }}><FiEdit3 size={16} /> Edit post</button>}
@@ -239,6 +246,14 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
           {/* Poll */}
           {post.poll && <PollComponent poll={post.poll} />}
 
+          {post.coAuthor && (
+            <div className="coauthor-line" onClick={(e) => e.stopPropagation()}>
+              Co-authored with <a href={`/profile/${post.coAuthor.username}`} onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/profile/${post.coAuthor.username}`); }}>@{post.coAuthor.username}</a>
+            </div>
+          )}
+
+          <ReactionBar post={post} disabled={isGuest} onBlocked={() => setGuestHint(true)} />
+
           {/* Actions */}
           <div className="post-actions">
             <button className="post-action action-reply" onClick={(e) => { e.stopPropagation(); goToPost(); }}>
@@ -265,6 +280,11 @@ export default function PostCard({ post, onLike, onRepost, onBookmark, onDelete 
               {copied && <span>Copied</span>}
             </button>
           </div>
+          {guestHint && (
+            <div className="guest-hint" onClick={(e) => e.stopPropagation()}>
+              Guests can only browse. <a href="/register" onClick={(e) => { e.preventDefault(); navigate('/register'); }}>Sign up</a> to interact.
+            </div>
+          )}
         </div>
       </article>
 

@@ -2,6 +2,7 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
+import { hasTable } from '../utils/features.js';
 
 const router = Router();
 const STATUSES = ['pending', 'reviewed', 'resolved', 'dismissed'];
@@ -114,6 +115,53 @@ router.patch('/reports/:id', async (req, res) => {
   } catch (error) {
     console.error('Update report failed:', error.message);
     return res.status(500).json({ error: 'Could not update report status.' });
+  }
+});
+
+// ---- Bot prevention (migration 011): accounts that posted more than 10 times within 5 minutes ----
+const BOT_STATUSES = ['open', 'confirmed', 'dismissed'];
+
+router.get('/bot-flags', async (req, res) => {
+  try {
+    if (!(await hasTable('bot_flags'))) return res.json({ items: [], openCount: 0, available: false });
+    const status = BOT_STATUSES.includes(req.query.status) ? req.query.status : 'open';
+    const { rows } = await query(
+      `SELECT f.id, f.status, f.post_count AS "postCount", f.window_start AS "windowStart", f.window_end AS "windowEnd",
+              f.created_at AS "createdAt", f.reviewed_at AS "reviewedAt",
+              u.id AS "userId", u.username, u.display_name AS "displayName", u.deleted_at IS NOT NULL AS disabled,
+              r.username AS "reviewedBy",
+              ARRAY(SELECT left(t.content, 80) FROM tweets t
+                    WHERE t.user_id = f.user_id AND t.created_at BETWEEN f.window_start AND f.window_end
+                    ORDER BY t.created_at DESC LIMIT 3) AS sample
+       FROM bot_flags f
+       JOIN users u ON u.id = f.user_id
+       LEFT JOIN users r ON r.id = f.reviewed_by
+       WHERE f.status = $1
+       ORDER BY f.created_at DESC LIMIT 100`, [status]
+    );
+    const open = await query(`SELECT count(*)::int AS n FROM bot_flags WHERE status = 'open'`);
+    return res.json({ items: rows, openCount: open.rows[0].n, available: true });
+  } catch (error) {
+    console.error('Load bot flags failed:', error.message);
+    return res.status(500).json({ error: 'Could not load bot flags.' });
+  }
+});
+
+router.patch('/bot-flags/:id', async (req, res) => {
+  const { status } = req.body;
+  if (!['confirmed', 'dismissed', 'open'].includes(status)) return res.status(400).json({ error: 'Status must be confirmed, dismissed or open.' });
+  try {
+    const { rows } = await query(
+      `UPDATE bot_flags SET status = $1, reviewed_by = $2, reviewed_at = now()
+       WHERE id = $3 RETURNING id, status`, [status, req.userId, req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Flag not found.' });
+    return res.json(rows[0]);
+  } catch (error) {
+    // re-opening while another open flag exists for the same user hits the unique index
+    if (error.code === '23505') return res.status(409).json({ error: 'This user already has an open flag.' });
+    console.error('Update bot flag failed:', error.message);
+    return res.status(500).json({ error: 'Could not update the flag.' });
   }
 });
 

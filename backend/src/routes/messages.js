@@ -12,7 +12,7 @@ router.get('/conversations', async (req,res) => {
     ? await query('SELECT 1 FROM direct_messages WHERE sender_id=$1 OR recipient_id=$1 LIMIT 1', [req.userId])
     : { rows: [1] };
   if (!hasMessages.rows.length) {
-   const people = await query('SELECT id,username,display_name FROM users WHERE id<>$1 AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 4', [req.userId]);
+   const people = await query('SELECT id,username,display_name FROM users WHERE id<>$1 AND deleted_at IS NULL AND username<>\'guest\' ORDER BY created_at ASC LIMIT 4', [req.userId]);
    const samples = [
     'Hey! Welcome to Chirp 👋 Feel free to message me here.',
     'Hi! Have you tried the new trending topics? 🔥',

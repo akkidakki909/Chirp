@@ -11,6 +11,7 @@ import {
   FiBarChart2,
   FiSmile,
   FiClock,
+  FiUsers,
   FiX,
 } from 'react-icons/fi';
 
@@ -20,7 +21,7 @@ export default function ComposePost({
   onPost,
   placeholder = "What's happening?",
 }) {
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
 
   const [content, setContent] = useState('');
   const [intent, setIntent] = useState('discussion');
@@ -51,6 +52,10 @@ export default function ComposePost({
   const [showSchedule, setShowSchedule] = useState(false);
   const [scheduleAt, setScheduleAt] = useState('');
   const [scheduledNote, setScheduledNote] = useState('');
+  // Co-author: the post is sent as an invite and stays hidden until that person accepts.
+  const [showCo, setShowCo] = useState(false);
+  const [coName, setCoName] = useState('');
+  const [coNote, setCoNote] = useState('');
   // Live mood preview: asks the server (same engine that will store the post) ~0.5 s after typing stops.
   const [preview, setPreview] = useState(null);
   useEffect(() => {
@@ -84,6 +89,15 @@ export default function ComposePost({
     if (!canPost) return;
 
     const scheduling = showSchedule && scheduleAt;
+    const inviting = showCo && coName.trim();
+    if (showCo && !coName.trim()) {
+      setError('Enter your co-author\'s username, or close the co-author option.');
+      return;
+    }
+    if (inviting && showSchedule) {
+      setError('A co-authored post cannot be scheduled. Turn off one of the two options.');
+      return;
+    }
     if (showSchedule && !scheduleAt) {
       setError('Pick a date and time, or close the schedule option.');
       return;
@@ -108,6 +122,16 @@ export default function ComposePost({
           return;
         }
         formData.append('poll', JSON.stringify({ options, durationHours: pollHours }));
+      }
+      if (inviting) {
+        formData.append('coAuthor', coName.trim().replace(/^@/, ''));
+        const sent = await apiClient.post('/coauthors/invites', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        setPreview(null);
+        setCoNote(`Invite sent to @${sent.data.invitee?.username || coName.trim()}. Your post appears for everyone once they accept.`);
+        setContent(''); setIntent('discussion'); setImages([]);
+        setShowPollCreator(false); setPollOptions(['', '']);
+        setShowCo(false); setCoName('');
+        return;
       }
       if (scheduling) {
         formData.append('scheduledFor', fromLocalInput(scheduleAt));
@@ -220,6 +244,8 @@ export default function ComposePost({
     }
   };
 
+  if (isGuest) return null; // guests are read-only
+
   return (
     <div
       className="compose-post"
@@ -278,6 +304,16 @@ export default function ComposePost({
             <small>Your local time. The post stays private until then.</small>
           </div>
         )}
+
+        {showCo && (
+          <div className="compose-schedule">
+            <label htmlFor="compose-coauthor">Co-author</label>
+            <input id="compose-coauthor" type="text" placeholder="@username" value={coName} onChange={(e) => setCoName(e.target.value)} maxLength={30} />
+            <small>The post stays hidden from everyone else until they accept.</small>
+          </div>
+        )}
+
+        {coNote && <div className="compose-scheduled-note" role="status">{coNote} <Link to="/collaborations">View co-authored posts</Link></div>}
 
         {scheduledNote && (
           <div className="compose-scheduled-note" role="status">
@@ -407,9 +443,19 @@ export default function ComposePost({
               title="Schedule post"
               type="button"
               id="compose-schedule-toggle"
-              onClick={() => { setShowSchedule((v) => !v); setScheduledNote(''); }}
+              onClick={() => { setShowSchedule((v) => !v); setScheduledNote(''); setShowCo(false); }}
             >
               <FiClock size={18} />
+            </button>
+
+            <button
+              className={`compose-tool ${showCo ? 'active' : ''}`}
+              title="Add co-author"
+              type="button"
+              id="compose-coauthor-toggle"
+              onClick={() => { setShowCo((v) => !v); setCoNote(''); setShowSchedule(false); }}
+            >
+              <FiUsers size={18} />
             </button>
 
             <button className={`compose-tool ${showEmojiPicker ? 'active' : ''}`} title="Choose emoji" type="button" onClick={() => setShowEmojiPicker((v) => !v)}>
@@ -485,8 +531,8 @@ export default function ComposePost({
               type="button"
             >
               {posting
-                ? (showSchedule && scheduleAt ? 'Scheduling...' : 'Posting...')
-                : (showSchedule && scheduleAt ? 'Schedule' : 'Post')}
+                ? (showSchedule && scheduleAt ? 'Scheduling...' : showCo ? 'Sending...' : 'Posting...')
+                : (showSchedule && scheduleAt ? 'Schedule' : showCo ? 'Send invite' : 'Post')}
             </button>
 
           </div>

@@ -1,0 +1,22 @@
+.reaction-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.reaction-chip {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 13px; line-height: 1;
+  border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary);
+  border-radius: 999px; padding: 4px 9px; cursor: pointer;
+}
+.reaction-chip:hover { background: var(--bg-hover, var(--bg-secondary)); }
+.reaction-chip.mine { border-color: var(--color-primary); color: var(--color-primary); font-weight: 600; }
+.reaction-n { font-variant-numeric: tabular-nums; font-size: 12px; }
+.reaction-add { opacity: .8; }
+.reaction-add-wrap { position: relative; }
+.reaction-picker {
+  position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; display: flex; gap: 2px; padding: 4px 6px;
+  background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 999px; box-shadow: var(--shadow-md, 0 4px 14px rgba(0,0,0,.18));
+}
+.reaction-picker button { font-size: 20px; background: none; border: none; cursor: pointer; padding: 4px 6px; border-radius: 8px; transition: transform .1s; }
+.reaction-picker button:hover { transform: scale(1.25); }
+.reaction-picker button.mine { background: var(--bg-secondary); }
+.guest-hint { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+.guest-hint a { color: var(--color-primary); font-weight: 600; }
+.coauthor-line { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.coauthor-line a, .coauthor-line strong { color: var(--text-primary); font-weight: 600; cursor: pointer; }

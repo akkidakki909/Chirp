@@ -3,7 +3,8 @@ import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { cacheGetJSON, cacheSetJSON } from '../db/redis.js';
 import { TWEET_COLUMNS, viewerFlags, toApiTweet } from '../utils/tweetShape.js';
-import { attachPolls } from '../utils/polls.js';
+import { attachExtras } from '../utils/tweetExtras.js';
+import { hasTable } from '../utils/features.js';
 
 const router = Router();
 
@@ -15,7 +16,7 @@ const CURSOR_COLUMN = `to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH
 // benchmark is apples-to-apples.
 //   pull   : read time  — find followed users' tweets with a join/semi-join
 //   fanout : write time — read the precomputed feed_entries rows (filled by trg_tweets_fanout)
-function feedSql(mode) {
+function feedSql(mode, withCoAuthors = false) {
   const select = `SELECT ${TWEET_COLUMNS}, ${viewerFlags('$1')}, ${CURSOR_COLUMN}`;
   if (mode === 'fanout') {
     return `${select}
@@ -30,15 +31,30 @@ function feedSql(mode) {
   return `${select}
     FROM tweets t
     JOIN users u ON u.id = t.user_id
-    WHERE (t.user_id IN (SELECT followee_id FROM follows WHERE follower_id = $1) OR t.user_id = $1)
+    WHERE (t.user_id IN (SELECT followee_id FROM follows WHERE follower_id = $1) OR t.user_id = $1${withCoAuthors ? `
+           OR EXISTS (SELECT 1 FROM tweet_coauthors c
+                      WHERE c.tweet_id = t.id AND c.tweet_created_at = t.created_at
+                        AND (c.user_id = $1 OR c.user_id IN (SELECT followee_id FROM follows WHERE follower_id = $1)))` : ''})
       AND t.created_at < $2::timestamptz
       AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL AND u.deleted_at IS NULL
     ORDER BY t.created_at DESC
     LIMIT $3`;
 }
 
-export async function fetchFeedRows(mode, userId, cursor, limit) {
-  const { rows } = await query(feedSql(mode), [userId, cursor, limit]);
+// Guests follow nobody, so their Home shows the newest public posts from everyone instead.
+function guestFeedSql() {
+  return `SELECT ${TWEET_COLUMNS}, ${viewerFlags('$1')}, ${CURSOR_COLUMN}
+    FROM tweets t
+    JOIN users u ON u.id = t.user_id
+    WHERE t.created_at < $2::timestamptz
+      AND t.deleted_at IS NULL AND t.parent_tweet_id IS NULL AND u.deleted_at IS NULL AND u.role <> 'guest'
+    ORDER BY t.created_at DESC
+    LIMIT $3`;
+}
+
+export async function fetchFeedRows(mode, userId, cursor, limit, isGuest = false) {
+  if (isGuest) return (await query(guestFeedSql(), [userId, cursor, limit])).rows;
+  const { rows } = await query(feedSql(mode, await hasTable('tweet_coauthors')), [userId, cursor, limit]);
   return rows;
 }
 
@@ -68,10 +84,10 @@ router.get('/', requireAuth, async (req, res) => {
     }
 
     const start = process.hrtime.bigint();
-    const rows = await fetchFeedRows(mode, req.userId, cursor, limit);
+    const rows = await fetchFeedRows(mode, req.userId, cursor, limit, req.userRole === 'guest');
     const tookMs = Number(process.hrtime.bigint() - start) / 1e6;
 
-    const tweets = await attachPolls(rows.map(toApiTweet), req.userId);
+    const tweets = await attachExtras(rows.map(toApiTweet), req.userId);
     const payload = {
       mode,
       tookMs,
@@ -148,7 +164,7 @@ router.get('/benchmark', requireAuth, async (req, res) => {
     if (req.query.explain === '1') {
       body.explain = {};
       for (const mode of ['pull', 'fanout']) {
-        const plan = await query(`EXPLAIN (ANALYZE, BUFFERS) ${feedSql(mode)}`, [req.userId, cursor, limit]);
+        const plan = await query(`EXPLAIN (ANALYZE, BUFFERS) ${feedSql(mode, await hasTable('tweet_coauthors'))}`, [req.userId, cursor, limit]);
         body.explain[mode] = plan.rows.map((r) => r['QUERY PLAN']).join('\n');
       }
     }

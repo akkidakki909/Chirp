@@ -38,6 +38,8 @@ const report = {
   functions: await q(`SELECT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace ORDER BY 1`),
   extensions: await q('SELECT extname FROM pg_extension ORDER BY 1'),
   checks: {
+    migration011Applied: (await q(`SELECT to_regclass('public.bot_flags') IS NOT NULL AS ok`))[0].ok,
+    migration010Applied: (await q(`SELECT to_regclass('public.reactions') IS NOT NULL AND to_regclass('public.coauthor_invites') IS NOT NULL AS ok`))[0].ok,
     migration009Applied: (await q(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='tweets' AND column_name='analysis_version') AS ok`))[0].ok,
     postsStillOnOldSentiment: await q(`SELECT count(*)::int AS n FROM tweets WHERE deleted_at IS NULL AND analysis_version < 2`).then((x) => x[0].n).catch(() => null),
     migration008Applied: (await q(`SELECT to_regclass('public.scheduled_tweets') IS NOT NULL AS ok`))[0].ok,

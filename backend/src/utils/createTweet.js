@@ -5,7 +5,8 @@ import { query, pool } from '../db/pool.js';
 import { redis, bumpHashtag } from '../db/redis.js';
 import { analyzeLanguage } from './language.js';
 import { toApiTweet } from './tweetShape.js';
-import { attachPolls, insertPoll } from './polls.js';
+import { insertPoll } from './polls.js';
+import { attachExtras } from './tweetExtras.js';
 import { notify, notifyFollowersOfPost } from './notify.js';
 import { analysisColumns } from './sentimentStore.js';
 
@@ -50,7 +51,8 @@ export async function authorRow(userId) {
 
 // text/poll must already be validated by the caller. Throws on database errors (after ROLLBACK).
 // Returns the API-shaped tweet and the raw row (id + exact created_at text).
-export async function createTweet({ userId, text, intent, imageUrls = [], poll = null, parentTweetId = null }) {
+// `coAuthor` ({ userId, inviteId }) links an accepted co-author inside the SAME transaction as the post.
+export async function createTweet({ userId, text, intent, imageUrls = [], poll = null, parentTweetId = null, coAuthor = null }) {
   const analysis = analyzeLanguage(text);
   const tags = extractTags(text);
 
@@ -72,6 +74,21 @@ export async function createTweet({ userId, text, intent, imageUrls = [], poll =
     const exact = { id: tweet.id, created_at: tweet.created_at_raw };
     if (poll) await insertPoll(client, exact, poll);
     await saveHashtags(client, exact, tags);
+    if (coAuthor) {
+      await client.query(
+        `INSERT INTO tweet_coauthors (tweet_id, tweet_created_at, user_id, invite_id)
+         VALUES ($1, $2::timestamptz, $3, $4)`,
+        [exact.id, exact.created_at, coAuthor.userId, coAuthor.inviteId || null]
+      );
+      // the co-author's followers (and the co-author) see the post in their fan-out feed too
+      await client.query(
+        `INSERT INTO feed_entries (owner_id, tweet_id, tweet_created_at)
+         SELECT follower_id, $1::uuid, $2::timestamptz FROM follows WHERE followee_id = $3::uuid
+         UNION SELECT $3::uuid, $1::uuid, $2::timestamptz
+         ON CONFLICT DO NOTHING`,
+        [exact.id, exact.created_at, coAuthor.userId]
+      );
+    }
     await client.query('COMMIT');
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* ignore */ }
@@ -117,6 +134,6 @@ export async function createTweet({ userId, text, intent, imageUrls = [], poll =
   }
 
   const shaped = toApiTweet({ ...tweet, ...(await authorRow(userId)) });
-  await attachPolls([shaped], userId);
+  await attachExtras([shaped], userId);
   return shaped;
 }

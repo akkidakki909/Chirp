@@ -11,7 +11,7 @@ const mapPost = normalizeTweet;
 
 export default function Profile() {
   const { username } = useParams();
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isGuest } = useAuth();
   const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
   const [posts, setPosts] = useState([]);
@@ -80,7 +80,7 @@ export default function Profile() {
             <img src={avatar} alt={`${displayName}'s avatar`} className="avatar avatar-lg" />
             <div><strong>{displayName}</strong><div className="text-secondary text-sm">@{usernameLabel}</div></div>
           </div>
-          {!isOwnProfile && <div style={{ display: 'flex', gap: 8 }}>
+          {!isOwnProfile && !isGuest && <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-secondary btn-sm" onClick={() => navigate(`/messages?user=${profile.id}`)}><FiMessageCircle /> Message</button>
             <button className="btn btn-primary btn-sm" onClick={toggleFollow} disabled={busy}>{following ? <FiUserCheck /> : <FiUserPlus />}{following ? ' Following' : ' Follow'}</button>
           </div>}

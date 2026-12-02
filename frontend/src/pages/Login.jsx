@@ -6,7 +6,7 @@ const fieldStyle = { display: 'block', width: '100%', marginTop: 6, padding: 12 
 
 // One component for both screens: /login and /register
 export default function Login({ mode = 'login' }) {
-  const { login, register, isAuthenticated, loading } = useAuth();
+  const { login, register, loginAsGuest, isAuthenticated, loading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const isRegister = mode === 'register';
@@ -19,6 +19,19 @@ export default function Login({ mode = 'login' }) {
   if (isAuthenticated) return <Navigate to="/" replace />;
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  const continueAsGuest = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      await loginAsGuest();
+      navigate('/', { replace: true });
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not start a guest session.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -105,6 +118,17 @@ export default function Login({ mode = 'login' }) {
           {submitting ? (isRegister ? 'Creating account…' : 'Logging in…') : (isRegister ? 'Sign up' : 'Log in')}
         </button>
       </form>
+
+      {!isRegister && (
+        <div style={{ marginTop: 16 }}>
+          <button type="button" className="btn btn-secondary btn-full" id="guest-login" onClick={continueAsGuest} disabled={submitting}>
+            Continue as guest
+          </button>
+          <p className="text-xs text-tertiary" style={{ marginTop: 6 }}>
+            Browse posts, profiles and trends without an account. Guests cannot post, like, react, follow or message.
+          </p>
+        </div>
+      )}
 
       <p className="text-secondary text-sm" style={{ marginTop: 20 }}>
         {isRegister

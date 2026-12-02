@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { apiClient } from '../api/client';
+import BotFlags from './BotFlags';
 import { useAuth } from '../context/AuthContext';
 
 const STATUSES = ['pending', 'reviewed', 'resolved', 'dismissed'];
@@ -25,6 +26,7 @@ export default function AdminPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [botOpen, setBotOpen] = useState(0);
 
   const load = useCallback(async () => {
     if (!isStaff) return;
@@ -41,6 +43,7 @@ export default function AdminPanel() {
         ? [reportsRequest, apiClient.get('/admin/users')]
         : [reportsRequest];
 
+      apiClient.get('/admin/bot-flags').then((r) => setBotOpen(r.data.openCount || 0)).catch(() => {});
       const responses = await Promise.all(requests);
 
       setReports(Array.isArray(responses[0].data) ? responses[0].data : []);
@@ -143,6 +146,15 @@ export default function AdminPanel() {
           </button>
         )}
 
+        <button
+          type="button"
+          id="admin-tab-bots"
+          className={`tab ${tab === 'bots' ? 'active' : ''}`}
+          onClick={() => setTab('bots')}
+        >
+          Bot flags{botOpen ? ` (${botOpen})` : ''}
+        </button>
+
         <button type="button" className="tab" onClick={load}>Refresh</button>
       </div>
 
@@ -164,7 +176,9 @@ export default function AdminPanel() {
         </div>
       )}
 
-      {loading ? (
+      {tab === 'bots' ? (
+        <BotFlags onCount={setBotOpen} />
+      ) : loading ? (
         <p className="text-secondary" style={{ padding: 16 }}>Loading…</p>
       ) : tab === 'reports' ? (
         <div className="admin-list">
